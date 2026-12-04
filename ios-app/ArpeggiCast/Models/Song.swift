@@ -16,11 +16,15 @@ public struct Song: Identifiable, Codable, Hashable {
     public var streamUrl: URL?
     public let suffix: String?
     public let bitRate: Int?
+    public let bitDepth: Int?
+    public let samplingRate: Int?
+    public let channelCount: Int?
     public let playCount: Int?
     public var starred: Bool
     public let sizeBytes: Int64?
     public let contentType: String?
     public let musicBrainzId: String?
+    public let createdAt: Date?
 
     public var formattedDuration: String {
         guard duration > 0 else { return "0:00" }
@@ -29,8 +33,28 @@ public struct Song: Identifiable, Codable, Hashable {
         return String(format: "%d:%02d", mins, secs)
     }
 
+    public var isLosslessCodec: Bool {
+        let lower = (suffix ?? "").lowercased()
+        return ["flac", "alac", "wav", "aiff", "aif", "dsf", "dff", "wv", "ape", "pcm"].contains(lower)
+    }
+
+    public var formattedSampleRate: String? {
+        guard let sr = samplingRate, sr > 0 else { return nil }
+        let khz = Double(sr) / 1000.0
+        if khz.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.0f kHz", khz)
+        }
+        return String(format: "%.1f kHz", khz)
+    }
+
     public var qualityBadge: String? {
         if let suffix = suffix?.uppercased(), !suffix.isEmpty {
+            if let bd = bitDepth, bd > 0, let sr = formattedSampleRate {
+                return "\(suffix) • \(bd)-bit/\(sr)"
+            }
+            if let sr = formattedSampleRate, isLosslessCodec {
+                return "\(suffix) • \(sr)"
+            }
             if let bitRate = bitRate, bitRate > 0 {
                 return "\(suffix) • \(bitRate)k"
             }
@@ -55,11 +79,15 @@ public struct Song: Identifiable, Codable, Hashable {
         streamUrl: URL? = nil,
         suffix: String? = nil,
         bitRate: Int? = nil,
+        bitDepth: Int? = nil,
+        samplingRate: Int? = nil,
+        channelCount: Int? = nil,
         playCount: Int? = nil,
         starred: Bool = false,
         sizeBytes: Int64? = nil,
         contentType: String? = nil,
-        musicBrainzId: String? = nil
+        musicBrainzId: String? = nil,
+        createdAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -76,10 +104,14 @@ public struct Song: Identifiable, Codable, Hashable {
         self.streamUrl = streamUrl
         self.suffix = suffix
         self.bitRate = bitRate
+        self.bitDepth = bitDepth
+        self.samplingRate = samplingRate
+        self.channelCount = channelCount
         self.playCount = playCount
         self.starred = starred
         self.sizeBytes = sizeBytes
         self.contentType = contentType
         self.musicBrainzId = musicBrainzId
+        self.createdAt = createdAt
     }
 }

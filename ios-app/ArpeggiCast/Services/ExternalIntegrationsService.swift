@@ -16,6 +16,14 @@ public final class ExternalIntegrationsService: ObservableObject {
         didSet { UserDefaults.standard.set(musicBrainzEnabled, forKey: "ext_mb_enabled") }
     }
 
+    // Fanart.tv
+    @Published public var fanartEnabled: Bool {
+        didSet { UserDefaults.standard.set(fanartEnabled, forKey: "ext_fanart_enabled") }
+    }
+    @Published public var fanartApiKey: String {
+        didSet { UserDefaults.standard.set(fanartApiKey, forKey: "ext_fanart_api_key") }
+    }
+
     // ListenBrainz
     @Published public var listenBrainzEnabled: Bool {
         didSet { UserDefaults.standard.set(listenBrainzEnabled, forKey: "ext_lb_enabled") }
@@ -44,6 +52,8 @@ public final class ExternalIntegrationsService: ObservableObject {
     private let session: URLSession
     private let userAgent = "SubMusic-iOS/1.0 (https://github.com/silentpacketkzl/subsonic_cast)"
     private var mbCache: [String: MusicBrainzInfo] = [:]
+    private var artistMBIDCache: [String: String] = [:]
+    private var fanartCache: [String: FanartArtistAssets] = [:]
     private var lastMBRequestAt: Date = .distantPast
 
     private init() {
@@ -54,6 +64,8 @@ public final class ExternalIntegrationsService: ObservableObject {
         let defaults = UserDefaults.standard
         self.lrclibEnabled = defaults.object(forKey: "ext_lrclib_enabled") == nil ? true : defaults.bool(forKey: "ext_lrclib_enabled")
         self.musicBrainzEnabled = defaults.object(forKey: "ext_mb_enabled") == nil ? true : defaults.bool(forKey: "ext_mb_enabled")
+        self.fanartEnabled = defaults.object(forKey: "ext_fanart_enabled") == nil ? true : defaults.bool(forKey: "ext_fanart_enabled")
+        self.fanartApiKey = defaults.string(forKey: "ext_fanart_api_key") ?? ""
         self.listenBrainzEnabled = defaults.bool(forKey: "ext_lb_enabled")
         self.listenBrainzToken = defaults.string(forKey: "ext_lb_token") ?? ""
         self.lastFmEnabled = defaults.bool(forKey: "ext_lfm_enabled")
@@ -142,18 +154,21 @@ public final class ExternalIntegrationsService: ObservableObject {
 
     // MARK: - MusicBrainz Metadata Enrichment
 
+    private func throttleMusicBrainz() async {
+        let elapsed = Date().timeIntervalSince(lastMBRequestAt)
+        if elapsed < 1.1 {
+            try? await Task.sleep(nanoseconds: UInt64((1.1 - elapsed) * 1_000_000_000))
+        }
+        lastMBRequestAt = Date()
+    }
+
     public func lookupMusicBrainz(song: Song) async -> MusicBrainzInfo? {
         guard musicBrainzEnabled else { return nil }
         if let cached = mbCache[song.id] {
             return cached
         }
 
-        // Respect MusicBrainz 1 req/sec rate limit
-        let elapsed = Date().timeIntervalSince(lastMBRequestAt)
-        if elapsed < 1.1 {
-            try? await Task.sleep(nanoseconds: UInt64((1.1 - elapsed) * 1_000_000_000))
-        }
-        lastMBRequestAt = Date()
+        await throttleMusicBrainz()
 
         let cleanTitle = song.title.replacingOccurrences(of: "\"", with: "")
         let cleanArtist = song.artist.replacingOccurrences(of: "\"", with: "")
@@ -184,27 +199,96 @@ public final class ExternalIntegrationsService: ObservableObject {
             let recordingMBID = best["id"] as? String ?? song.musicBrainzId
             var artistMBID: String?
             var artistCountry: String?
+            var artistType: String?
+            var lifeSpan: String?
             var disambiguation: String?
             if let credits = best["artist-credit"] as? [[String: Any]],
                let firstCredit = credits.first,
                let artistObj = firstCredit["artist"] as? [String: Any] {
                 artistMBID = artistObj["id"] as? String
                 artistCountry = artistObj["country"] as? String
+                artistType = artistObj["type"] as? String
                 disambiguation = artistObj["disambiguation"] as? String
             }
 
             var releaseMBID: String?
             var releaseTitle: String?
             var releaseDate: String?
+            var releaseCountry: String?
+            var labelName: String?
             if let releases = best["releases"] as? [[String: Any]], let rel = releases.first {
                 releaseMBID = rel["id"] as? String
                 releaseTitle = rel["title"] as? String
                 releaseDate = rel["date"] as? String
+                releaseCountry = rel["country"] as? String
             }
 
-            var tags: [String] = []
+            var isrcCode: String?
+            if let isrcs = best["isrcs"] as? [String] {
+                isrcCode = isrcs.first
+            }
+
+            var tagSet: [String] = []
             if let rawTags = best["tags"] as? [[String: Any]] {
-                tags = rawTags.compactMap { $0["name"] as? String }.prefix(6).map { $0 }
+                tagSet = rawTags.compactMap { $0["name"] as? String }
+            }
+
+            // Enrich recording details (label / ISRC) and artist details (country / lifespan / tags)
+            if let recId = recordingMBID {
+                await throttleMusicBrainz()
+                if let detailUrl = URL(string: "https://musicbrainz.org/ws/2/recording/\(recId)?inc=releases+tags+isrcs+artists&fmt=json") {
+                    var dReq = URLRequest(url: detailUrl)
+                    dReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                    if let (dData, dResp) = try? await session.data(for: dReq),
+                       (dResp as? HTTPURLResponse)?.statusCode == 200,
+                       let dJson = try? JSONSerialization.jsonObject(with: dData) as? [String: Any] {
+                        if let isrcs = dJson["isrcs"] as? [String], let firstIsrc = isrcs.first {
+                            isrcCode = firstIsrc
+                        }
+                        if let rels = dJson["releases"] as? [[String: Any]], let firstRel = rels.first {
+                            releaseDate = releaseDate ?? (firstRel["date"] as? String)
+                            releaseCountry = releaseCountry ?? (firstRel["country"] as? String)
+                            if let labels = firstRel["label-info"] as? [[String: Any]],
+                               let labelObj = labels.first?["label"] as? [String: Any] {
+                                labelName = labelObj["name"] as? String
+                            }
+                        }
+                        if let recTags = dJson["tags"] as? [[String: Any]] {
+                            for t in recTags {
+                                if let n = t["name"] as? String, !tagSet.contains(n) {
+                                    tagSet.append(n)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let artId = artistMBID {
+                artistMBIDCache[song.artist.lowercased()] = artId
+                await throttleMusicBrainz()
+                if let artUrl = URL(string: "https://musicbrainz.org/ws/2/artist/\(artId)?inc=tags&fmt=json") {
+                    var aReq = URLRequest(url: artUrl)
+                    aReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                    if let (aData, aResp) = try? await session.data(for: aReq),
+                       (aResp as? HTTPURLResponse)?.statusCode == 200,
+                       let aJson = try? JSONSerialization.jsonObject(with: aData) as? [String: Any] {
+                        artistCountry = artistCountry ?? (aJson["country"] as? String)
+                        artistType = artistType ?? (aJson["type"] as? String)
+                        disambiguation = disambiguation ?? (aJson["disambiguation"] as? String)
+                        if let ls = aJson["life-span"] as? [String: Any], let begin = ls["begin"] as? String {
+                            let end = (ls["end"] as? String) ?? ((ls["ended"] as? Bool) == true ? "?" : "Present")
+                            lifeSpan = "\(begin) – \(end)"
+                        }
+                        if let artTags = aJson["tags"] as? [[String: Any]] {
+                            for t in artTags.sorted(by: { ($0["count"] as? Int ?? 0) > ($1["count"] as? Int ?? 0) }) {
+                                if let n = t["name"] as? String, !tagSet.contains(n) {
+                                    tagSet.append(n)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             let info = MusicBrainzInfo(
@@ -212,18 +296,141 @@ public final class ExternalIntegrationsService: ObservableObject {
                 artistMBID: artistMBID,
                 releaseMBID: releaseMBID,
                 artistCountry: artistCountry,
+                artistType: artistType,
+                lifeSpan: lifeSpan,
                 disambiguation: disambiguation,
-                tags: tags,
+                tags: Array(tagSet.prefix(8)),
                 releaseDate: releaseDate,
-                releaseTitle: releaseTitle
+                releaseTitle: releaseTitle,
+                releaseCountry: releaseCountry,
+                label: labelName,
+                isrc: isrcCode
             )
             mbCache[song.id] = info
-            DiagnosticLogger.log(.network, "MusicBrainz matched '\(song.title)' -> MBID \(recordingMBID ?? "none")")
+            DiagnosticLogger.log(.network, "MusicBrainz enriched '\(song.title)' (MBID \(recordingMBID ?? "none"), tags=\(info.tags.count))")
             return info
         } catch {
             DiagnosticLogger.log(.error, "MusicBrainz lookup error: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    public func lookupArtistMBID(artistName: String) async -> String? {
+        let key = artistName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let cached = artistMBIDCache[key] {
+            return cached
+        }
+        guard musicBrainzEnabled || fanartEnabled else { return nil }
+        await throttleMusicBrainz()
+
+        let clean = artistName.replacingOccurrences(of: "\"", with: "")
+        var comps = URLComponents(string: "https://musicbrainz.org/ws/2/artist")
+        comps?.queryItems = [
+            URLQueryItem(name: "query", value: "artist:\"\(clean)\""),
+            URLQueryItem(name: "fmt", value: "json"),
+            URLQueryItem(name: "limit", value: "1")
+        ]
+        guard let url = comps?.url else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let artists = json["artists"] as? [[String: Any]],
+              let mbid = artists.first?["id"] as? String else {
+            return nil
+        }
+        artistMBIDCache[key] = mbid
+        return mbid
+    }
+
+    public func fetchMusicBrainzArtistsForTags(_ tags: [String], limit: Int = 12) async -> [String] {
+        guard !tags.isEmpty else { return [] }
+        var discovered: [String] = []
+        for tag in tags.prefix(3) {
+            await throttleMusicBrainz()
+            let cleanTag = tag.replacingOccurrences(of: "\"", with: "")
+            var comps = URLComponents(string: "https://musicbrainz.org/ws/2/artist")
+            comps?.queryItems = [
+                URLQueryItem(name: "query", value: "tag:\"\(cleanTag)\""),
+                URLQueryItem(name: "fmt", value: "json"),
+                URLQueryItem(name: "limit", value: "\(limit)")
+            ]
+            guard let url = comps?.url else { continue }
+            var req = URLRequest(url: url)
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await session.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let artists = json["artists"] as? [[String: Any]] {
+                for a in artists {
+                    if let name = a["name"] as? String, !discovered.contains(name) {
+                        discovered.append(name)
+                    }
+                }
+            }
+        }
+        DiagnosticLogger.log(.network, "MusicBrainz tag mix matched \(discovered.count) artists for tags \(tags.prefix(3).joined(separator: ", "))")
+        return discovered
+    }
+
+    // MARK: - Fanart.tv
+
+    public func fetchFanartArtistAssets(artistName: String, preferredMBID: String? = nil) async -> FanartArtistAssets? {
+        let key = fanartApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard fanartEnabled, !key.isEmpty else { return nil }
+
+        var resolvedMBID = preferredMBID
+        if resolvedMBID == nil || resolvedMBID?.isEmpty == true {
+            resolvedMBID = await lookupArtistMBID(artistName: artistName)
+        }
+        guard let mbid = resolvedMBID, !mbid.isEmpty else { return nil }
+
+        if let cached = fanartCache[mbid] {
+            return cached
+        }
+
+        guard let url = URL(string: "https://webservice.fanart.tv/v3/music/\(mbid)?api_key=\(key)") else {
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DiagnosticLogger.log(.network, "Fanart.tv returned HTTP \(code) for \(artistName)")
+                return nil
+            }
+
+            let thumb = bestFanartUrl(from: json["artistthumb"])
+            let bg = bestFanartUrl(from: json["artistbackground"])
+            let logo = bestFanartUrl(from: json["hdmusiclogo"]) ?? bestFanartUrl(from: json["musiclogo"])
+
+            let assets = FanartArtistAssets(
+                artistMBID: mbid,
+                artistThumbUrl: thumb,
+                artistBackgroundUrl: bg,
+                hdMusicLogoUrl: logo
+            )
+            fanartCache[mbid] = assets
+            DiagnosticLogger.log(.network, "Fanart.tv loaded artwork for '\(artistName)' (bg=\(bg != nil), logo=\(logo != nil))")
+            return assets
+        } catch {
+            DiagnosticLogger.log(.error, "Fanart.tv error: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func bestFanartUrl(from value: Any?) -> String? {
+        guard let arr = value as? [[String: Any]], !arr.isEmpty else { return nil }
+        let sorted = arr.sorted {
+            (Int($0["likes"] as? String ?? "0") ?? 0) > (Int($1["likes"] as? String ?? "0") ?? 0)
+        }
+        return sorted.first?["url"] as? String
     }
 
     // MARK: - ListenBrainz

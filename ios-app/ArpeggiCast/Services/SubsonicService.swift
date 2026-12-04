@@ -206,6 +206,10 @@ public final class SubsonicService: ObservableObject {
         let durationVal = (dict["duration"] as? Double) ?? (dict["duration"] as? Int).map(Double.init) ?? 0
         let starred = (dict["starred"] as? String) != nil || (dict["starred"] as? Bool) == true
         let sizeVal = (dict["size"] as? Int64) ?? (dict["size"] as? Int).map(Int64.init)
+        let bitDepthVal = dict["bitDepth"] as? Int
+        let sampleRateVal = dict["samplingRate"] as? Int
+        let channelsVal = dict["channelCount"] as? Int
+        let createdDate = Self.parseISO8601Date(dict["created"] as? String)
 
         return Song(
             id: id,
@@ -223,12 +227,33 @@ public final class SubsonicService: ObservableObject {
             streamUrl: getStreamUrl(songId: id),
             suffix: dict["suffix"] as? String,
             bitRate: dict["bitRate"] as? Int,
+            bitDepth: bitDepthVal,
+            samplingRate: sampleRateVal,
+            channelCount: channelsVal,
             playCount: dict["playCount"] as? Int,
             starred: starred,
             sizeBytes: sizeVal,
             contentType: dict["contentType"] as? String,
-            musicBrainzId: dict["musicBrainzId"] as? String
+            musicBrainzId: dict["musicBrainzId"] as? String,
+            createdAt: createdDate
         )
+    }
+
+    private static let isoFormatterWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoFormatterStandard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static func parseISO8601Date(_ str: String?) -> Date? {
+        guard let str = str, !str.isEmpty else { return nil }
+        return isoFormatterWithFractional.date(from: str) ?? isoFormatterStandard.date(from: str)
     }
 
     private func mapArtist(_ dict: [String: Any]) -> Artist {
@@ -315,6 +340,54 @@ public final class SubsonicService: ObservableObject {
         let artist = mapArtist(artistObj)
         let albums = extractDictArray(artistObj["album"]).map { mapAlbum($0) }
         return (artist, albums)
+    }
+
+    public func getArtistMusicBrainzId(artistId: String) async -> String? {
+        guard isConfigured else { return nil }
+        guard let sub = try? await requestSubsonic(endpoint: "getArtistInfo2", queryPairs: [("id", artistId)]),
+              let info = sub["artistInfo2"] as? [String: Any],
+              let mbid = info["musicBrainzId"] as? String,
+              !mbid.isEmpty else {
+            return nil
+        }
+        return mbid
+    }
+
+    public func getAllSongs(limit: Int = 500) async throws -> [Song] {
+        guard isConfigured else { return fallbackSongs }
+        var collected: [Song] = []
+        let pageSize = min(250, limit)
+        var offset = 0
+
+        while collected.count < limit {
+            let sub = try await requestSubsonic(
+                endpoint: "search3",
+                queryPairs: [
+                    ("query", ""),
+                    ("songCount", "\(pageSize)"),
+                    ("songOffset", "\(offset)"),
+                    ("albumCount", "0"),
+                    ("artistCount", "0")
+                ]
+            )
+            guard let result = sub["searchResult3"] as? [String: Any] else { break }
+            let page = extractDictArray(result["song"]).map { mapSong($0) }
+            if page.isEmpty { break }
+            collected.append(contentsOf: page)
+            if page.count < pageSize { break }
+            offset += page.count
+        }
+
+        if collected.isEmpty {
+            // Fallback for servers that don't match empty search3 query
+            let albums = try await getAlbumList(type: "newest", size: 30)
+            for alb in albums.prefix(12) {
+                if let songs = try? await getAlbumSongs(albumId: alb.id) {
+                    collected.append(contentsOf: songs)
+                }
+            }
+        }
+        return collected
     }
 
     // MARK: - Genres, Random & Similar Songs

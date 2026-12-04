@@ -146,6 +146,7 @@ public struct ArtistDetailView: View {
     let artist: Artist
     @State private var albums: [Album] = []
     @State private var isLoading: Bool = true
+    @State private var fanartAssets: FanartArtistAssets?
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
@@ -155,19 +156,48 @@ public struct ArtistDetailView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 16) {
-                    ArtworkImage(urlString: artist.coverArt, cornerRadius: 42, fallbackIcon: "music.mic")
-                        .frame(width: 84, height: 84)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(artist.name)
-                            .font(.title2.bold())
-                        Text("\(albums.count) Albums")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+                // Hero header (with Fanart.tv background & HD logo when available)
+                ZStack(alignment: .bottomLeading) {
+                    if let bgUrl = fanartAssets?.artistBackgroundUrl {
+                        ArtworkImage(urlString: bgUrl, cornerRadius: 0)
+                            .frame(height: 220)
+                            .frame(maxWidth: .infinity)
+                            .overlay(
+                                LinearGradient(
+                                    colors: [Color.clear, Color.black.opacity(0.88)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
                     }
-                    Spacer()
+
+                    HStack(spacing: 16) {
+                        ArtworkImage(
+                            urlString: fanartAssets?.artistThumbUrl ?? artist.coverArt,
+                            cornerRadius: 42,
+                            fallbackIcon: "music.mic"
+                        )
+                        .frame(width: 84, height: 84)
+                        .shadow(radius: 10)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let logoUrl = fanartAssets?.hdMusicLogoUrl {
+                                ArtworkImage(urlString: logoUrl, cornerRadius: 4)
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(maxWidth: 220, maxHeight: 48, alignment: .leading)
+                            } else {
+                                Text(artist.name)
+                                    .font(.title2.bold())
+                            }
+                            Text("\(albums.count) Albums")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 14)
                 }
-                .padding(.horizontal)
 
                 if isLoading {
                     ProgressView()
@@ -200,7 +230,6 @@ public struct ArtistDetailView: View {
                     .padding(.horizontal)
                 }
             }
-            .padding(.vertical)
             .padding(.bottom, 100)
         }
         .navigationTitle(artist.name)
@@ -211,6 +240,11 @@ public struct ArtistDetailView: View {
                 self.albums = result.albums
             }
             isLoading = false
+            let mbid = await libraryVM.subsonicService.getArtistMusicBrainzId(artistId: artist.id)
+            self.fanartAssets = await ExternalIntegrationsService.shared.fetchFanartArtistAssets(
+                artistName: artist.name,
+                preferredMBID: mbid
+            )
         }
     }
 }

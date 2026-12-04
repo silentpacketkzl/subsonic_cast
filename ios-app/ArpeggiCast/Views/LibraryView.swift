@@ -49,6 +49,11 @@ public struct LibraryView: View {
                         libraryMenuRow(icon: "square.stack", title: "Albums", count: libraryVM.albums.count)
                     }
                     Divider().padding(.leading, 52)
+
+                    NavigationLink(destination: SongsListView()) {
+                        libraryMenuRow(icon: "music.note", title: "Songs", count: libraryVM.allSongs.count)
+                    }
+                    Divider().padding(.leading, 52)
                 }
 
                 Group {
@@ -251,6 +256,106 @@ public struct LibraryView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
         .contentShape(Rectangle())
+    }
+}
+
+public struct SongsListView: View {
+    @EnvironmentObject var libraryVM: LibraryViewModel
+    @EnvironmentObject var playerVM: PlayerViewModel
+
+    @State private var filterText: String = ""
+
+    private var displayedSongs: [Song] {
+        libraryVM.sortedAllSongs(matching: filterText)
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Button(action: {
+                        if let first = displayedSongs.first {
+                            playerVM.playTrack(first, queue: displayedSongs, index: 0)
+                        }
+                    }) {
+                        Label("Play", systemImage: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.pink)
+                            .foregroundColor(.white)
+                            .cornerRadius(11)
+                    }
+                    .disabled(displayedSongs.isEmpty)
+
+                    Button(action: {
+                        playerVM.playShuffled(displayedSongs)
+                    }) {
+                        Label("Shuffle", systemImage: "shuffle")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.12))
+                            .foregroundColor(.pink)
+                            .cornerRadius(11)
+                    }
+                    .disabled(displayedSongs.isEmpty)
+
+                    Menu {
+                        ForEach(SongSortOption.allCases) { option in
+                            Button(action: {
+                                libraryVM.songSortOption = option
+                            }) {
+                                HStack {
+                                    Text(option.rawValue)
+                                    if libraryVM.songSortOption == option {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.arrow.down")
+                            Text(libraryVM.songSortOption.rawValue)
+                                .lineLimit(1)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color.white.opacity(0.1))
+                        .foregroundColor(.primary)
+                        .cornerRadius(11)
+                    }
+                }
+                .padding(.horizontal)
+
+                if libraryVM.isLoadingAllSongs && displayedSongs.isEmpty {
+                    ProgressView("Loading library songs...")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 50)
+                } else {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(displayedSongs.enumerated()), id: \.element.id) { idx, song in
+                            SongRowView(song: song, onTap: {
+                                playerVM.playTrack(song, queue: displayedSongs, index: idx)
+                            })
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                }
+            }
+            .padding(.vertical)
+            .padding(.bottom, 95)
+        }
+        .navigationTitle("Songs (\(displayedSongs.count))")
+        .searchable(text: $filterText, prompt: "Filter songs by title, artist, album")
+        .task {
+            libraryVM.loadAllSongsIfNeeded()
+        }
+        .refreshable {
+            libraryVM.loadAllSongsIfNeeded(force: true)
+        }
     }
 }
 

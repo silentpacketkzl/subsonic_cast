@@ -110,6 +110,14 @@ public struct SettingsView: View {
                 Text("\(networkMonitor.connectionType.rawValue) • \(networkMonitor.activeQuality.shortLabel)")
                     .foregroundColor(.pink)
             }
+
+            HStack {
+                Text("Gapless Ring Buffer")
+                Spacer()
+                let mb = Double(playerVM.localPlayer.ringBufferBytes) / (1024.0 * 1024.0)
+                Text("\(playerVM.localPlayer.bufferedSongIds.count) tracks (\(String(format: "%.1f MB", mb)))")
+                    .foregroundColor(.cyan)
+            }
         }
 
         // 3. Offline Caching & Downloads
@@ -147,13 +155,17 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private var integrationsSectionGroup: some View {
-        // 4. Lyrics & Metadata (LRCLIB + MusicBrainz)
+        // 4. Lyrics, Metadata & Artwork (LRCLIB + MusicBrainz + Fanart.tv)
         Section(
-            header: Text("Lyrics & Metadata"),
-            footer: Text("LRCLIB automatically fetches synced LRC lyrics when Navidrome has none. MusicBrainz enriches track credits and MBIDs.")
+            header: Text("Lyrics, Metadata & Artwork"),
+            footer: Text("LRCLIB fetches synced lyrics. MusicBrainz enriches track credits & Auto Mix tags. Fanart.tv (free key at fanart.tv) loads HD artist backdrops and logos.")
         ) {
             Toggle("Auto-Fetch Lyrics from LRCLIB", isOn: $integrations.lrclibEnabled)
-            Toggle("MusicBrainz Metadata Enrichment", isOn: $integrations.musicBrainzEnabled)
+            Toggle("MusicBrainz Metadata & Auto Mix", isOn: $integrations.musicBrainzEnabled)
+            Toggle("Fanart.tv Artist Artwork", isOn: $integrations.fanartEnabled)
+            SecureField("Fanart.tv Personal API Key", text: $integrations.fanartApiKey)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
         }
 
         // 5. ListenBrainz

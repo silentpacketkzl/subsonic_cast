@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct LyricsView: View {
     @EnvironmentObject var playerVM: PlayerViewModel
+    @EnvironmentObject var progress: PlaybackProgressModel
 
     @State private var userScrolledAway: Bool = false
     @State private var resumeScrollTask: Task<Void, Never>?
@@ -10,7 +11,7 @@ public struct LyricsView: View {
         guard let lyrics = playerVM.currentLyrics, lyrics.isSynced, !lyrics.lines.isEmpty else {
             return nil
         }
-        let now = playerVM.currentTime + 0.2
+        let now = progress.currentTime + 0.2
         var match: Int? = nil
         for (idx, line) in lyrics.lines.enumerated() {
             if line.startTime <= now {

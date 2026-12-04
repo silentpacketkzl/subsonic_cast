@@ -17,6 +17,7 @@ struct ArpeggiCastApp: App {
         WindowGroup {
             MainTabView()
                 .environmentObject(playerVM)
+                .environmentObject(playerVM.progressModel)
                 .environmentObject(libraryVM)
                 .environmentObject(OfflineCacheService.shared)
                 .environmentObject(NetworkMonitorService.shared)

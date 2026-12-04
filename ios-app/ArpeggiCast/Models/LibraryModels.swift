@@ -150,8 +150,19 @@ public enum RepeatMode: String, CaseIterable {
     }
 }
 
+public enum SongSortOption: String, CaseIterable, Identifiable {
+    case titleAZ = "Title (A–Z)"
+    case artistAZ = "Artist (A–Z)"
+    case addedNewest = "Date Added"
+    case releaseNewest = "Release Year"
+    case albumAZ = "Album (A–Z)"
+
+    public var id: String { rawValue }
+}
+
 public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
     case genreBlend = "Genre Blend"
+    case musicBrainzMix = "MusicBrainz Mix"
     case discovery = "Discovery Mix"
     case deepCuts = "Deep Cuts"
     case favoritesMix = "Favorites Mix"
@@ -163,6 +174,7 @@ public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
     public var subtitle: String {
         switch self {
         case .genreBlend: return "Balanced mix across your selected music types"
+        case .musicBrainzMix: return "Curated using MusicBrainz tags, styles, and recording relations"
         case .discovery: return "Fresh random picks & underplayed tracks"
         case .deepCuts: return "Hidden gems & lower play-count tracks"
         case .favoritesMix: return "Your starred tracks blended with matching styles"
@@ -174,6 +186,7 @@ public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
     public var iconName: String {
         switch self {
         case .genreBlend: return "guitars.fill"
+        case .musicBrainzMix: return "brain.head.profile"
         case .discovery: return "sparkles"
         case .deepCuts: return "opticaldisc.fill"
         case .favoritesMix: return "heart.circle.fill"
@@ -299,14 +312,49 @@ public struct MusicBrainzInfo: Hashable {
     public let artistMBID: String?
     public let releaseMBID: String?
     public let artistCountry: String?
+    public let artistType: String?
+    public let lifeSpan: String?
     public let disambiguation: String?
     public let tags: [String]
     public let releaseDate: String?
     public let releaseTitle: String?
+    public let releaseCountry: String?
+    public let label: String?
+    public let isrc: String?
 
     public var isEmpty: Bool {
-        return recordingMBID == nil && artistMBID == nil && tags.isEmpty && artistCountry == nil
+        return recordingMBID == nil && artistMBID == nil && tags.isEmpty && artistCountry == nil && label == nil && isrc == nil
     }
+}
+
+public struct FanartArtistAssets: Hashable {
+    public let artistMBID: String
+    public let artistThumbUrl: String?
+    public let artistBackgroundUrl: String?
+    public let hdMusicLogoUrl: String?
+}
+
+public struct LiveStreamAudioSpecs: Equatable {
+    public var codec: String?
+    public var bitDepth: Int?
+    public var sampleRateHz: Int?
+    public var channels: Int?
+    public var bitRateKbps: Int?
+}
+
+public enum SignalQualityTier: String {
+    case lossless = "Lossless"
+    case high = "High Quality"
+    case enhanced = "Processed / Transcoded"
+}
+
+public struct SignalPathNode: Identifiable, Hashable {
+    public let id: String
+    public let stage: String
+    public let title: String
+    public let detail: String
+    public let iconName: String
+    public let tier: SignalQualityTier
 }
 
 public enum LibrarySearchScope: String, CaseIterable, Identifiable {

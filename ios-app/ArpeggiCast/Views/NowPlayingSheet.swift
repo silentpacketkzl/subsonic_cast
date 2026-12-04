@@ -1,5 +1,68 @@
 import SwiftUI
 
+private struct NowPlayingScrubberView: View {
+    @EnvironmentObject var playerVM: PlayerViewModel
+    @EnvironmentObject var progress: PlaybackProgressModel
+
+    @State private var isDraggingScrubber: Bool = false
+    @State private var dragScrubberValue: Double = 0
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Slider(
+                value: Binding(
+                    get: { isDraggingScrubber ? dragScrubberValue : min(progress.currentTime, max(1, progress.duration)) },
+                    set: { newValue in
+                        isDraggingScrubber = true
+                        dragScrubberValue = newValue
+                    }
+                ),
+                in: 0...max(1, progress.duration),
+                onEditingChanged: { isEditing in
+                    if !isEditing {
+                        playerVM.seek(to: dragScrubberValue)
+                        isDraggingScrubber = false
+                    }
+                }
+            )
+            .tint(.white)
+
+            HStack {
+                Text(formatSeconds(isDraggingScrubber ? dragScrubberValue : progress.currentTime))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.white.opacity(0.6))
+                Spacer()
+                if playerVM.isJukeboxMode {
+                    Text("SERVER JUKEBOX")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.green)
+                } else if playerVM.isPlayingFromOfflineCache {
+                    Text("OFFLINE CACHED")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.blue)
+                } else if playerVM.localPlayer.isGaplessArmed {
+                    Text("GAPLESS READY")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.cyan.opacity(0.9))
+                }
+                Spacer()
+                Text("-" + formatSeconds(max(0, progress.duration - (isDraggingScrubber ? dragScrubberValue : progress.currentTime))))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.white.opacity(0.6))
+            }
+        }
+        .padding(.horizontal, 26)
+    }
+
+    private func formatSeconds(_ seconds: Double) -> String {
+        guard seconds > 0 && !seconds.isNaN && !seconds.isInfinite else { return "0:00" }
+        let total = Int(seconds)
+        let mins = total / 60
+        let secs = total % 60
+        return String(format: "%d:%02d", mins, secs)
+    }
+}
+
 public struct NowPlayingSheet: View {
     public enum PanelMode {
         case player
@@ -13,8 +76,6 @@ public struct NowPlayingSheet: View {
     @Environment(\.dismiss) var dismiss
 
     @State private var panelMode: PanelMode = .player
-    @State private var isDraggingScrubber: Bool = false
-    @State private var dragScrubberValue: Double = 0
     @State private var isDraggingVolume: Bool = false
     @State private var dragVolumeValue: Float = 0.8
 
@@ -96,13 +157,12 @@ public struct NowPlayingSheet: View {
                                     .frame(width: 32, height: 36)
                             }
 
-                            let starred = playerVM.isStarred(current)
                             Button(action: {
                                 playerVM.toggleStar(song: current)
                             }) {
-                                Image(systemName: starred ? "heart.fill" : "heart")
+                                Image(systemName: playerVM.isStarred(current) ? "heart.fill" : "heart")
                                     .font(.system(size: 17, weight: .semibold))
-                                    .foregroundColor(starred ? .pink : .white.opacity(0.8))
+                                    .foregroundColor(playerVM.isStarred(current) ? .pink : .white.opacity(0.8))
                                     .frame(width: 32, height: 36)
                             }
                         }
@@ -161,8 +221,8 @@ public struct NowPlayingSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Bottom Apple Music-Style Action Bar (Lyrics | Output | Queue)
-                HStack(spacing: 42) {
+                // Bottom Apple Music-Style Action Bar (Lyrics | Signal Path | Output | Queue)
+                HStack(spacing: 30) {
                     Button(action: {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                             panelMode = (panelMode == .lyrics) ? .player : .lyrics
@@ -174,6 +234,15 @@ public struct NowPlayingSheet: View {
                             .frame(width: 42, height: 34)
                             .background(panelMode == .lyrics ? Color.white : Color.clear)
                             .cornerRadius(10)
+                    }
+
+                    Button(action: {
+                        playerVM.isSignalPathPresented = true
+                    }) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(.cyan.opacity(0.9))
+                            .frame(width: 42, height: 34)
                     }
 
                     Button(action: {
@@ -204,6 +273,9 @@ public struct NowPlayingSheet: View {
         .sheet(isPresented: $playerVM.isDevicePickerPresented) {
             DevicePickerSheet()
         }
+        .sheet(isPresented: $playerVM.isSignalPathPresented) {
+            SignalPathSheet()
+        }
         .sheet(item: $playerVM.inspectedSong) { inspected in
             SongDetailSheet(song: inspected)
         }
@@ -233,7 +305,7 @@ public struct NowPlayingSheet: View {
 
             Spacer(minLength: 4)
 
-            // Title, Tappable Artist & Album, Download + Quality Badge
+            // Title, Tappable Artist & Album, Download + Tappable Signal Path Quality Pill
             if let current = song {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 5) {
@@ -273,72 +345,41 @@ public struct NowPlayingSheet: View {
                     Spacer()
 
                     HStack(spacing: 8) {
-                        let isDownloaded = cacheService.isDownloaded(current.id)
                         Button(action: {
-                            if isDownloaded {
+                            if cacheService.isDownloaded(current.id) {
                                 cacheService.removeTrack(songId: current.id)
                             } else {
                                 playerVM.downloadSong(current)
                             }
                         }) {
-                            Image(systemName: isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
+                            Image(systemName: cacheService.isDownloaded(current.id) ? "arrow.down.circle.fill" : "arrow.down.circle")
                                 .font(.system(size: 19))
-                                .foregroundColor(isDownloaded ? .blue : .white.opacity(0.75))
+                                .foregroundColor(cacheService.isDownloaded(current.id) ? .blue : .white.opacity(0.75))
                         }
 
-                        Text(streamBadgeText(for: current))
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white.opacity(0.88))
+                        Button(action: {
+                            playerVM.isSignalPathPresented = true
+                        }) {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(current.isLosslessCodec ? Color.cyan : Color.green)
+                                    .frame(width: 6, height: 6)
+                                Text(streamBadgeText(for: current))
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.white.opacity(0.92))
+                            }
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(playerVM.isPlayingFromOfflineCache ? Color.blue.opacity(0.35) : Color.white.opacity(0.15))
-                            .cornerRadius(6)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.15))
+                            .cornerRadius(7)
+                        }
                     }
                 }
                 .padding(.horizontal, 26)
             }
 
-            // Scrubber
-            VStack(spacing: 6) {
-                Slider(
-                    value: Binding(
-                        get: { isDraggingScrubber ? dragScrubberValue : min(playerVM.currentTime, max(1, playerVM.duration)) },
-                        set: { newValue in
-                            isDraggingScrubber = true
-                            dragScrubberValue = newValue
-                        }
-                    ),
-                    in: 0...max(1, playerVM.duration),
-                    onEditingChanged: { isEditing in
-                        if !isEditing {
-                            playerVM.seek(to: dragScrubberValue)
-                            isDraggingScrubber = false
-                        }
-                    }
-                )
-                .tint(.white)
-
-                HStack {
-                    Text(formatSeconds(isDraggingScrubber ? dragScrubberValue : playerVM.currentTime))
-                        .font(.caption.monospacedDigit())
-                        .foregroundColor(.white.opacity(0.6))
-                    Spacer()
-                    if playerVM.isJukeboxMode {
-                        Text("SERVER JUKEBOX")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.green)
-                    } else if playerVM.isPlayingFromOfflineCache {
-                        Text("OFFLINE CACHED")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.blue)
-                    }
-                    Spacer()
-                    Text("-" + formatSeconds(max(0, playerVM.duration - (isDraggingScrubber ? dragScrubberValue : playerVM.currentTime))))
-                        .font(.caption.monospacedDigit())
-                        .foregroundColor(.white.opacity(0.6))
-                }
-            }
-            .padding(.horizontal, 26)
+            // Isolated Scrubber View
+            NowPlayingScrubberView()
 
             // Main Transport Controls
             HStack(spacing: 30) {
@@ -413,10 +454,7 @@ public struct NowPlayingSheet: View {
     }
 
     private func streamBadgeText(for song: Song) -> String {
-        if playerVM.isPlayingFromOfflineCache {
-            return "OFFLINE"
-        }
-        if networkMonitor.activeQuality == .original, let badge = song.qualityBadge {
+        if let badge = song.qualityBadge, (networkMonitor.activeQuality == .original || playerVM.isPlayingFromOfflineCache || playerVM.isJukeboxMode) {
             return badge
         }
         return "\(networkMonitor.connectionType.rawValue) • \(networkMonitor.activeQuality.shortLabel)"
@@ -436,13 +474,5 @@ public struct NowPlayingSheet: View {
         case .jukebox: return .green
         case .pcCast: return .cyan
         }
-    }
-
-    private func formatSeconds(_ seconds: Double) -> String {
-        guard seconds > 0 && !seconds.isNaN && !seconds.isInfinite else { return "0:00" }
-        let total = Int(seconds)
-        let mins = total / 60
-        let secs = total % 60
-        return String(format: "%d:%02d", mins, secs)
     }
 }

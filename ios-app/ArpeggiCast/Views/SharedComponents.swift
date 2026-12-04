@@ -27,6 +27,8 @@ public struct ArtworkImage: View {
     var cornerRadius: CGFloat = 10
     var fallbackIcon: String = "music.note"
 
+    @State private var loadedImage: UIImage?
+
     public init(urlString: String?, cornerRadius: CGFloat = 10, fallbackIcon: String = "music.note") {
         self.urlString = urlString
         self.cornerRadius = cornerRadius
@@ -35,25 +37,27 @@ public struct ArtworkImage: View {
 
     public var body: some View {
         Group {
-            if let urlString = urlString, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    case .failure(_), .empty:
-                        placeholder
-                    @unknown default:
-                        placeholder
-                    }
-                }
+            if let image = loadedImage ?? (urlString.flatMap { ImageCacheService.shared.cachedImage(for: $0) }) {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
             } else {
                 placeholder
             }
         }
         .cornerRadius(cornerRadius)
         .clipped()
+        .task(id: urlString) {
+            guard let urlString = urlString, !urlString.isEmpty else {
+                loadedImage = nil
+                return
+            }
+            if let cached = ImageCacheService.shared.cachedImage(for: urlString) {
+                loadedImage = cached
+            } else {
+                loadedImage = await ImageCacheService.shared.loadImage(from: urlString)
+            }
+        }
     }
 
     private var placeholder: some View {

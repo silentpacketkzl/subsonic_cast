@@ -19,6 +19,7 @@ public final class PlayerViewModel: ObservableObject {
 
     @Published public var isNowPlayingSheetPresented: Bool = false
     @Published public var isDevicePickerPresented: Bool = false
+    @Published public var isSignalPathPresented: Bool = false
     @Published public var inspectedSong: Song?
 
     @Published public var currentLyrics: SongLyrics?
@@ -26,6 +27,9 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var currentMusicBrainzInfo: MusicBrainzInfo?
     @Published public var isPlayingFromOfflineCache: Bool = false
     @Published public var activeStreamQualityLabel: String = "Original"
+
+    // Dedicated high-frequency progress model so 0.25s ticks never re-render Library/Home lists
+    public let progressModel = PlaybackProgressModel()
 
     public let subsonicService: SubsonicService
     public let libraryVM: LibraryViewModel
@@ -121,17 +125,54 @@ public final class PlayerViewModel: ObservableObject {
         self.libraryVM = libraryVM
         self.jukeboxService = JukeboxService(subsonicService: subsonicService)
 
-        localPlayer.objectWillChange.sink { [weak self] _ in
+        // Forward ONLY structural/state changes (not 0.25s currentTime ticks!) to avoid UI lag
+        localPlayer.$isPlaying.removeDuplicates().sink { [weak self] _ in
             self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        localPlayer.$bufferedSongIds.removeDuplicates().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        localPlayer.$isGaplessArmed.removeDuplicates().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        localPlayer.$liveAudioSpecs.removeDuplicates().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+
+        // Route fast time ticks exclusively to progressModel
+        localPlayer.$currentTime.sink { [weak self] t in
+            guard let self = self, self.outputMode == .local else { return }
+            self.progressModel.currentTime = t
+        }.store(in: &cancellables)
+        localPlayer.$duration.sink { [weak self] d in
+            guard let self = self, self.outputMode == .local else { return }
+            self.progressModel.duration = d > 0 ? d : (self.displayedSong?.duration ?? 0)
+        }.store(in: &cancellables)
+
+        jukeboxService.$isPlaying.removeDuplicates().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        jukeboxService.$currentIndex.removeDuplicates().sink { [weak self] _ in
+            self?.syncJukeboxDisplayedSong()
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        jukeboxService.$queue.sink { [weak self] _ in
+            self?.syncJukeboxDisplayedSong()
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        jukeboxService.$position.sink { [weak self] pos in
+            guard let self = self, self.outputMode == .jukebox else { return }
+            self.progressModel.currentTime = pos
+            self.progressModel.duration = self.duration
         }.store(in: &cancellables)
 
         castService.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }.store(in: &cancellables)
-
-        jukeboxService.objectWillChange.sink { [weak self] _ in
-            self?.syncJukeboxDisplayedSong()
-            self?.objectWillChange.send()
+            guard let self = self else { return }
+            if self.outputMode == .pcCast {
+                self.progressModel.currentTime = self.castService.remoteCurrentTime
+                self.progressModel.duration = self.castService.remoteDuration
+            }
+            self.objectWillChange.send()
         }.store(in: &cancellables)
 
         colorExtractor.objectWillChange.sink { [weak self] _ in
@@ -145,6 +186,11 @@ public final class PlayerViewModel: ObservableObject {
         localPlayer.onTrackEnded = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.handleLocalTrackEnded()
+            }
+        }
+        localPlayer.onGaplessAdvanced = { [weak self] nextSong in
+            Task { @MainActor [weak self] in
+                self?.handleGaplessAdvanced(to: nextSong)
             }
         }
         localPlayer.onRemoteNext = { [weak self] in
@@ -195,16 +241,42 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
+    private func handleGaplessAdvanced(to nextSong: Song) {
+        if repeatMode == .one, let cur = currentSong {
+            playLocallyWithCache(cur, startTime: 0)
+            return
+        }
+        if let idx = queue.firstIndex(where: { $0.id == nextSong.id }) {
+            self.queueIndex = idx
+        } else if queueIndex + 1 < queue.count {
+            self.queueIndex += 1
+        }
+        self.currentSong = nextSong
+        self.isPlayingFromOfflineCache = OfflineCacheService.shared.localFileURL(for: nextSong.id, touchAccess: true) != nil
+        self.progressModel.currentTime = 0
+        self.progressModel.duration = nextSong.duration
+        onSongChanged(nextSong)
+
+        if let url = resolvedPlayURL(for: nextSong) {
+            OfflineCacheService.shared.autoCacheIfNeeded(
+                song: nextSong,
+                streamUrl: url,
+                qualityLabel: NetworkMonitorService.shared.activeQuality.shortLabel
+            )
+        }
+        localPlayer.updateUpcomingPrefetch(upcomingPrefetchPairs(from: queueIndex))
+    }
+
     private func onSongChanged(_ song: Song) {
         scrobbledSongIds.remove(song.id)
         lastListenTickSongId = song.id
         listenAccumulatorSeconds = 0
         currentMusicBrainzInfo = nil
+        progressModel.duration = song.duration
 
         colorExtractor.updateColors(from: song.coverArt)
         loadLyricsIfNeeded(for: song)
 
-        // Enrich MusicBrainz + send Now Playing notifications
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             if self.subsonicService.isConfigured {
@@ -261,26 +333,48 @@ public final class PlayerViewModel: ObservableObject {
         return libraryVM.isStarred(song.id) || song.starred
     }
 
-    // MARK: - Playback Controls
+    // MARK: - Playback & Ring Buffer Prefetch
 
     public func resolvedStreamURL(for song: Song) -> URL? {
         let quality = NetworkMonitorService.shared.activeQuality
         return subsonicService.getStreamUrl(songId: song.id, quality: quality) ?? song.streamUrl
     }
 
+    private func resolvedPlayURL(for song: Song) -> URL? {
+        if let cached = OfflineCacheService.shared.localFileURL(for: song.id, touchAccess: false) {
+            return cached
+        }
+        return resolvedStreamURL(for: song)
+    }
+
+    private func upcomingPrefetchPairs(from index: Int) -> [(song: Song, url: URL)] {
+        guard !queue.isEmpty, !isShuffleEnabled else { return [] }
+        var pairs: [(Song, URL)] = []
+        let next1 = index + 1
+        let next2 = index + 2
+        if queue.indices.contains(next1), let u1 = resolvedPlayURL(for: queue[next1]) {
+            pairs.append((queue[next1], u1))
+        }
+        if queue.indices.contains(next2), let u2 = resolvedPlayURL(for: queue[next2]) {
+            pairs.append((queue[next2], u2))
+        }
+        return pairs
+    }
+
     private func playLocallyWithCache(_ song: Song, startTime: Double) {
         let quality = NetworkMonitorService.shared.activeQuality
         activeStreamQualityLabel = quality.shortLabel
+        let upcoming = upcomingPrefetchPairs(from: queueIndex)
 
         if let cachedUrl = OfflineCacheService.shared.localFileURL(for: song.id) {
             isPlayingFromOfflineCache = true
-            localPlayer.loadAndPlay(song: song, overrideUrl: cachedUrl, startTime: startTime)
+            localPlayer.loadAndPlay(song: song, overrideUrl: cachedUrl, upcoming: upcoming, startTime: startTime)
             return
         }
 
         isPlayingFromOfflineCache = false
         let streamUrl = resolvedStreamURL(for: song)
-        localPlayer.loadAndPlay(song: song, overrideUrl: streamUrl, startTime: startTime)
+        localPlayer.loadAndPlay(song: song, overrideUrl: streamUrl, upcoming: upcoming, startTime: startTime)
 
         if let url = streamUrl {
             OfflineCacheService.shared.autoCacheIfNeeded(
@@ -315,6 +409,8 @@ public final class PlayerViewModel: ObservableObject {
         self.currentSong = song
         self.queue = resolvedQueue
         self.queueIndex = resolvedIndex
+        progressModel.currentTime = 0
+        progressModel.duration = song.duration
         onSongChanged(song)
 
         switch outputMode {
@@ -370,6 +466,7 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func seek(to seconds: Double) {
+        progressModel.currentTime = seconds
         switch outputMode {
         case .local:
             localPlayer.seek(to: seconds)
@@ -439,6 +536,8 @@ public final class PlayerViewModel: ObservableObject {
         isShuffleEnabled.toggle()
         if isJukeboxMode && isShuffleEnabled {
             jukeboxService.shuffle()
+        } else if outputMode == .local {
+            localPlayer.updateUpcomingPrefetch(upcomingPrefetchPairs(from: queueIndex))
         }
     }
 
@@ -463,6 +562,9 @@ public final class PlayerViewModel: ObservableObject {
         }
         let insertIdx = min(queueIndex + 1, queue.count)
         queue.insert(song, at: insertIdx)
+        if outputMode == .local {
+            localPlayer.updateUpcomingPrefetch(upcomingPrefetchPairs(from: queueIndex))
+        }
     }
 
     public func addToQueue(_ song: Song) {
@@ -474,6 +576,9 @@ public final class PlayerViewModel: ObservableObject {
             playTrack(song)
         } else {
             queue.append(song)
+            if outputMode == .local {
+                localPlayer.updateUpcomingPrefetch(upcomingPrefetchPairs(from: queueIndex))
+            }
         }
     }
 
@@ -512,7 +617,7 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Favorites (Centralized Synced Fix)
+    // MARK: - Favorites
 
     public func toggleStar(song: Song, onUpdated: ((Bool) -> Void)? = nil) {
         libraryVM.toggleStar(song: song) { [weak self] newState in
@@ -535,12 +640,116 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Navigation Helpers (Now Playing -> Library Search)
+    // MARK: - Navigation Helpers
 
     public func navigateToLibrarySearch(query: String, scope: LibrarySearchScope) {
         isNowPlayingSheetPresented = false
         selectedTab = 1
         libraryVM.openLibrarySearch(query: query, scope: scope)
+    }
+
+    // MARK: - Roon-Style Signal Path Builder
+
+    public func buildSignalPathNodes() -> [SignalPathNode] {
+        guard let song = displayedSong else { return [] }
+        let specs = localPlayer.liveAudioSpecs
+        let codec = (specs.codec ?? song.suffix ?? "AUDIO").uppercased()
+        let bitDepth = specs.bitDepth ?? song.bitDepth
+        let sampleRate = specs.sampleRateHz ?? song.samplingRate
+        let channels = specs.channels ?? song.channelCount ?? 2
+
+        var sourceDetailParts: [String] = [codec]
+        if let bd = bitDepth, bd > 0 { sourceDetailParts.append("\(bd)-bit") }
+        if let sr = sampleRate, sr > 0 {
+            let khz = Double(sr) / 1000.0
+            sourceDetailParts.append(khz.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f kHz", khz) : String(format: "%.1f kHz", khz))
+        } else if let br = song.bitRate, br > 0 {
+            sourceDetailParts.append("\(br) kbps")
+        }
+        sourceDetailParts.append(channels == 2 ? "Stereo" : "\(channels)ch")
+
+        let sourceTier: SignalQualityTier = song.isLosslessCodec ? .lossless : .high
+        var nodes: [SignalPathNode] = [
+            SignalPathNode(
+                id: "source",
+                stage: "SOURCE",
+                title: isPlayingFromOfflineCache ? "Offline Local Storage" : "Navidrome Media Server",
+                detail: sourceDetailParts.joined(separator: " • "),
+                iconName: isPlayingFromOfflineCache ? "internaldrive.fill" : "server.rack",
+                tier: sourceTier
+            )
+        ]
+
+        if isJukeboxMode {
+            nodes.append(SignalPathNode(
+                id: "jukebox-transport",
+                stage: "SERVER ENGINE",
+                title: "Navidrome Jukebox (MPV)",
+                detail: "Direct local file playback on server host",
+                iconName: "cpu",
+                tier: sourceTier
+            ))
+            nodes.append(SignalPathNode(
+                id: "jukebox-out",
+                stage: "OUTPUT",
+                title: "Server DAC / Audio Hardware",
+                detail: "Gain \(Int((jukeboxService.gain * 100).rounded()))%",
+                iconName: "hifispeaker.2.fill",
+                tier: sourceTier
+            ))
+            return nodes
+        }
+
+        let activeQ = NetworkMonitorService.shared.activeQuality
+        let isOriginal = (activeQ == .original) || isPlayingFromOfflineCache
+        nodes.append(SignalPathNode(
+            id: "transport",
+            stage: "TRANSPORT",
+            title: isPlayingFromOfflineCache ? "Local File Stream" : "\(NetworkMonitorService.shared.connectionType.rawValue) Stream",
+            detail: isOriginal ? "Bit-for-bit original stream" : "Transcoded to \(activeQ.displayName)",
+            iconName: isPlayingFromOfflineCache ? "bolt.fill" : "wifi",
+            tier: isOriginal ? sourceTier : .enhanced
+        ))
+
+        let ramMB = String(format: "%.1f MB", Double(localPlayer.ringBufferBytes) / (1024.0 * 1024.0))
+        nodes.append(SignalPathNode(
+            id: "ringbuffer",
+            stage: "RING BUFFER",
+            title: localPlayer.isGaplessArmed ? "Gapless Queue Armed" : "AVQueuePlayer Buffer",
+            detail: "\(localPlayer.bufferedSongIds.count) next track(s) pre-fetched in RAM (\(ramMB))",
+            iconName: "memorychip",
+            tier: isOriginal ? sourceTier : .enhanced
+        ))
+
+        if isCasting {
+            nodes.append(SignalPathNode(
+                id: "cast-out",
+                stage: "OUTPUT",
+                title: activeDeviceName,
+                detail: "WebSocket Audio Relay",
+                iconName: "desktopcomputer",
+                tier: .high
+            ))
+        } else {
+            nodes.append(SignalPathNode(
+                id: "ios-dsp",
+                stage: "AUDIO ENGINE",
+                title: "iOS CoreAudio / AVAudioSession",
+                detail: "24/32-bit float mixer • Output gain \(Int((localPlayer.volume * 100).rounded()))%",
+                iconName: "waveform.path.ecg",
+                tier: isOriginal ? sourceTier : .enhanced
+            ))
+            nodes.append(SignalPathNode(
+                id: "ios-out",
+                stage: "OUTPUT",
+                title: "iPhone / AirPlay / Bluetooth",
+                detail: "iOS System Audio Route",
+                iconName: "headphones",
+                tier: isOriginal ? sourceTier : .enhanced
+            ))
+        }
+
+        return nodes
     }
 
     // MARK: - Output Selection & Handoff

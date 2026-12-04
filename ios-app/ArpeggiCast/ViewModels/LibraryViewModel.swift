@@ -13,6 +13,9 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var starredAlbums: [Album] = []
     @Published public var starredSongIds: Set<String> = []
     @Published public var recentSongs: [Song] = []
+    @Published public var allSongs: [Song] = []
+    @Published public var isLoadingAllSongs: Bool = false
+    @Published public var songSortOption: SongSortOption = .titleAZ
 
     // Search tab
     @Published public var searchResults: [Song] = []
@@ -241,6 +244,74 @@ public final class LibraryViewModel: ObservableObject {
         }
     }
 
+    public func loadAllSongsIfNeeded(force: Bool = false) {
+        if !force && !allSongs.isEmpty { return }
+        guard !isLoadingAllSongs else { return }
+        isLoadingAllSongs = true
+        Task {
+            defer { self.isLoadingAllSongs = false }
+            do {
+                let songs = try await subsonicService.getAllSongs(limit: 500)
+                self.allSongs = songs
+                self.ingestStarredFlags(from: songs)
+                DiagnosticLogger.log(.info, "Loaded \(songs.count) songs for Library Songs view")
+            } catch {
+                DiagnosticLogger.log(.error, "Failed loading songs list: \(error.localizedDescription)")
+                if self.allSongs.isEmpty {
+                    self.allSongs = self.recentSongs
+                }
+            }
+        }
+    }
+
+    public func sortedAllSongs(matching filter: String) -> [Song] {
+        let trimmed = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: [Song]
+        if trimmed.isEmpty {
+            base = allSongs
+        } else {
+            base = allSongs.filter {
+                $0.title.localizedCaseInsensitiveContains(trimmed) ||
+                $0.artist.localizedCaseInsensitiveContains(trimmed) ||
+                ($0.album ?? "").localizedCaseInsensitiveContains(trimmed)
+            }
+        }
+
+        switch songSortOption {
+        case .titleAZ:
+            return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .artistAZ:
+            return base.sorted {
+                let cmp = $0.artist.localizedCaseInsensitiveCompare($1.artist)
+                if cmp == .orderedSame {
+                    return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                }
+                return cmp == .orderedAscending
+            }
+        case .addedNewest:
+            return base.sorted {
+                ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
+            }
+        case .releaseNewest:
+            return base.sorted {
+                let y0 = $0.year ?? 0
+                let y1 = $1.year ?? 0
+                if y0 != y1 { return y0 > y1 }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+        case .albumAZ:
+            return base.sorted {
+                let a0 = $0.album ?? ""
+                let a1 = $1.album ?? ""
+                let cmp = a0.localizedCaseInsensitiveCompare(a1)
+                if cmp == .orderedSame {
+                    return ($0.track ?? 0) < ($1.track ?? 0)
+                }
+                return cmp == .orderedAscending
+            }
+        }
+    }
+
     public func refreshPlaylists() async {
         guard subsonicService.isConfigured else { return }
         if let pls = try? await subsonicService.getPlaylists() {
@@ -283,6 +354,13 @@ public final class LibraryViewModel: ObservableObject {
 
     private func rebuildSmartMixPresets() {
         var presets: [SmartMixPreset] = [
+            SmartMixPreset(
+                id: "mix-musicbrainz",
+                title: "MusicBrainz Style Mix",
+                subtitle: "Curated from MusicBrainz tags & artist graph",
+                strategy: .musicBrainzMix,
+                accentHex: ["#5E5CE6", "#FF2D55"]
+            ),
             SmartMixPreset(
                 id: "mix-discovery",
                 title: "Discovery Mix",
@@ -382,6 +460,37 @@ public final class LibraryViewModel: ObservableObject {
                             pool.append(contentsOf: yearSongs)
                         }
                     }
+                }
+
+            case .musicBrainzMix:
+                var mbTags = selectedGenres
+                if let seed = seedSong {
+                    if let mb = await ExternalIntegrationsService.shared.lookupMusicBrainz(song: seed) {
+                        mbTags.append(contentsOf: mb.tags)
+                    }
+                    if let g = seed.genre, !g.isEmpty {
+                        mbTags.append(g)
+                    }
+                }
+                if mbTags.isEmpty {
+                    mbTags = genres.prefix(3).map { $0.name }
+                }
+                let uniqueTags = Array(Set(mbTags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
+                let mbArtists = await ExternalIntegrationsService.shared.fetchMusicBrainzArtistsForTags(uniqueTags, limit: 12)
+                for artistName in mbArtists.prefix(10) {
+                    if let found = try? await subsonicService.search(query: artistName) {
+                        let matching = found.filter { $0.artist.localizedCaseInsensitiveContains(artistName) }
+                        pool.append(contentsOf: matching.isEmpty ? Array(found.prefix(3)) : Array(matching.prefix(4)))
+                    }
+                }
+                for tag in uniqueTags.prefix(3) {
+                    if let genreSongs = try? await subsonicService.getSongsByGenre(genre: tag, count: 15) {
+                        pool.append(contentsOf: genreSongs)
+                    }
+                }
+                if pool.count < size {
+                    let rand = try await subsonicService.getRandomSongs(size: size, genre: uniqueTags.first, fromYear: fromYear, toYear: toYear)
+                    pool.append(contentsOf: rand)
                 }
 
             case .discovery:

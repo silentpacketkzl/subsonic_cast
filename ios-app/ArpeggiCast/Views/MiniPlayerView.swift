@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct MiniPlayerView: View {
     @EnvironmentObject var playerVM: PlayerViewModel
+    @EnvironmentObject var progress: PlaybackProgressModel
 
     private var activeBorderColor: Color {
         switch playerVM.outputMode {
@@ -83,7 +84,7 @@ public struct MiniPlayerView: View {
 
                 // Thin live progress bar
                 GeometryReader { geo in
-                    let pct = playerVM.duration > 0 ? min(1, max(0, playerVM.currentTime / playerVM.duration)) : 0
+                    let pct = progress.duration > 0 ? min(1, max(0, progress.currentTime / progress.duration)) : 0
                     ZStack(alignment: .leading) {
                         Rectangle().fill(Color.white.opacity(0.08))
                         Rectangle()
