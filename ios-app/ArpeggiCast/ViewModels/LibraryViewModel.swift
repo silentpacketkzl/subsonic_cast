@@ -4,17 +4,34 @@ import Combine
 @MainActor
 public final class LibraryViewModel: ObservableObject {
     @Published public var albums: [Album] = []
+    @Published public var newestAlbums: [Album] = []
+    @Published public var frequentAlbums: [Album] = []
+    @Published public var artists: [Artist] = []
+    @Published public var genres: [Genre] = []
+    @Published public var playlists: [Playlist] = []
+    @Published public var starredSongs: [Song] = []
+    @Published public var starredAlbums: [Album] = []
     @Published public var recentSongs: [Song] = []
+
     @Published public var searchResults: [Song] = []
+    @Published public var searchAlbums: [Album] = []
+    @Published public var searchArtists: [Artist] = []
     @Published public var searchQuery: String = ""
+
+    @Published public var smartMixPresets: [SmartMixPreset] = []
+    @Published public var generatedPlaylistSongs: [Song] = []
+    @Published public var generatedPlaylistTitle: String = "Custom Smart Mix"
+    @Published public var isGeneratingPlaylist: Bool = false
+
     @Published public var isLoading: Bool = false
     @Published public var errorMessage: String?
 
-    public let subsonicService = SubsonicService()
+    public let subsonicService: SubsonicService
     private var cancellables = Set<AnyCancellable>()
 
-    public init() {
-        // Debounce search query updates
+    public init(subsonicService: SubsonicService = SubsonicService()) {
+        self.subsonicService = subsonicService
+
         $searchQuery
             .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
             .removeDuplicates()
@@ -31,35 +48,336 @@ public final class LibraryViewModel: ObservableObject {
     public func loadInitialData() {
         Task {
             isLoading = true
+            errorMessage = nil
+
+            if !subsonicService.isConfigured {
+                self.albums = subsonicService.fallbackAlbums
+                self.newestAlbums = subsonicService.fallbackAlbums.reversed()
+                self.frequentAlbums = subsonicService.fallbackAlbums
+                self.artists = subsonicService.fallbackArtists
+                self.genres = subsonicService.fallbackGenres
+                self.playlists = subsonicService.fallbackPlaylists
+                self.starredSongs = subsonicService.fallbackSongs.filter { $0.starred }
+                self.starredAlbums = subsonicService.fallbackAlbums.filter { $0.starred }
+                self.recentSongs = subsonicService.fallbackSongs
+                self.rebuildSmartMixPresets()
+                isLoading = false
+                return
+            }
+
             do {
-                if subsonicService.isConfigured {
-                    self.albums = try await subsonicService.getRecentAlbums()
-                    if let firstAlb = albums.first {
-                        self.recentSongs = try await subsonicService.getAlbumSongs(albumId: firstAlb.id)
-                    }
-                } else {
+                async let recentTask = subsonicService.getAlbumList(type: "recent", size: 25)
+                async let newestTask = subsonicService.getAlbumList(type: "newest", size: 25)
+                async let frequentTask = subsonicService.getAlbumList(type: "frequent", size: 20)
+                async let artistsTask = subsonicService.getArtists()
+                async let genresTask = subsonicService.getGenres()
+                async let playlistsTask = subsonicService.getPlaylists()
+                async let starredTask = subsonicService.getStarred()
+                async let randomTask = subsonicService.getRandomSongs(size: 20)
+
+                let (recent, newest, frequent, art, gen, pls, starred, randSongs) = try await (
+                    recentTask, newestTask, frequentTask, artistsTask, genresTask, playlistsTask, starredTask, randomTask
+                )
+
+                self.albums = recent
+                self.newestAlbums = newest
+                self.frequentAlbums = frequent
+                self.artists = art
+                self.genres = gen
+                self.playlists = pls
+                self.starredAlbums = starred.albums
+                self.starredSongs = starred.songs
+                self.recentSongs = randSongs
+
+                if self.recentSongs.isEmpty, let firstAlb = recent.first {
+                    self.recentSongs = (try? await subsonicService.getAlbumSongs(albumId: firstAlb.id)) ?? []
+                }
+
+                self.rebuildSmartMixPresets()
+            } catch {
+                self.errorMessage = error.localizedDescription
+                if self.albums.isEmpty {
                     self.albums = subsonicService.fallbackAlbums
                     self.recentSongs = subsonicService.fallbackSongs
+                    self.genres = subsonicService.fallbackGenres
+                    self.artists = subsonicService.fallbackArtists
+                    self.playlists = subsonicService.fallbackPlaylists
+                    self.rebuildSmartMixPresets()
                 }
-            } catch {
-                self.albums = subsonicService.fallbackAlbums
-                self.recentSongs = subsonicService.fallbackSongs
-                self.errorMessage = error.localizedDescription
             }
             isLoading = false
         }
     }
 
+    public func refreshPlaylists() async {
+        guard subsonicService.isConfigured else { return }
+        if let pls = try? await subsonicService.getPlaylists() {
+            self.playlists = pls
+        }
+    }
+
     public func performSearch(query: String) async {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
             searchResults = []
+            searchAlbums = []
+            searchArtists = []
             return
         }
 
         do {
-            searchResults = try await subsonicService.search(query: query)
+            let result = try await subsonicService.searchAll(query: trimmed)
+            searchResults = result.songs
+            searchAlbums = result.albums
+            searchArtists = result.artists
         } catch {
             searchResults = []
+            searchAlbums = []
+            searchArtists = []
+        }
+    }
+
+    // MARK: - Smart Mix Presets & Auto Playlist Engine
+
+    private func rebuildSmartMixPresets() {
+        var presets: [SmartMixPreset] = [
+            SmartMixPreset(
+                id: "mix-discovery",
+                title: "Discovery Mix",
+                subtitle: "Fresh picks across your library",
+                strategy: .discovery,
+                accentHex: ["#FF2D55", "#5856D6"]
+            ),
+            SmartMixPreset(
+                id: "mix-favorites",
+                title: "Favorites & Similar",
+                subtitle: "Inspired by your starred tracks",
+                strategy: .favoritesMix,
+                accentHex: ["#FF3B30", "#FF9500"]
+            ),
+            SmartMixPreset(
+                id: "mix-deepcuts",
+                title: "Deep Cuts",
+                subtitle: "Lesser-played gems waiting for you",
+                strategy: .deepCuts,
+                accentHex: ["#007AFF", "#00C7BE"]
+            )
+        ]
+
+        let palettes: [[String]] = [
+            ["#AF52DE", "#FF2D55"],
+            ["#30D158", "#0A84FF"],
+            ["#FF9F0A", "#FF375F"],
+            ["#5E5CE6", "#64D2FF"]
+        ]
+
+        for (idx, genre) in genres.prefix(4).enumerated() {
+            presets.append(
+                SmartMixPreset(
+                    id: "mix-genre-\(genre.name)",
+                    title: "\(genre.name) Mix",
+                    subtitle: "\(max(genre.songCount, 1)) tracks • Auto curated",
+                    strategy: .genreBlend,
+                    genres: [genre.name],
+                    iconName: "music.quarternote.3",
+                    accentHex: palettes[idx % palettes.count]
+                )
+            )
+        }
+
+        self.smartMixPresets = presets
+    }
+
+    public func generatePlaylist(from preset: SmartMixPreset, size: Int = 25) async -> [Song] {
+        generatedPlaylistTitle = preset.title
+        return await generateAutoPlaylist(
+            strategy: preset.strategy,
+            selectedGenres: preset.genres,
+            fromYear: preset.fromYear,
+            toYear: preset.toYear,
+            seedSong: nil,
+            size: size
+        )
+    }
+
+    public func generateSongRadio(seedSong: Song, size: Int = 25) async -> [Song] {
+        generatedPlaylistTitle = "\(seedSong.title) Radio"
+        return await generateAutoPlaylist(
+            strategy: .songRadio,
+            selectedGenres: seedSong.genre.map { [$0] } ?? [],
+            fromYear: nil,
+            toYear: nil,
+            seedSong: seedSong,
+            size: size
+        )
+    }
+
+    public func generateAutoPlaylist(
+        strategy: AutoPlaylistStrategy,
+        selectedGenres: [String],
+        fromYear: Int? = nil,
+        toYear: Int? = nil,
+        seedSong: Song? = nil,
+        size: Int = 25
+    ) async -> [Song] {
+        isGeneratingPlaylist = true
+        defer { isGeneratingPlaylist = false }
+
+        var pool: [Song] = []
+
+        do {
+            switch strategy {
+            case .genreBlend:
+                if selectedGenres.isEmpty {
+                    pool = try await subsonicService.getRandomSongs(size: size, fromYear: fromYear, toYear: toYear)
+                } else {
+                    let perGenre = max(12, (size * 2) / selectedGenres.count)
+                    for genre in selectedGenres {
+                        let genreSongs = try await subsonicService.getSongsByGenre(genre: genre, count: perGenre)
+                        pool.append(contentsOf: genreSongs)
+                        if let fromYear = fromYear, let toYear = toYear {
+                            let yearSongs = try await subsonicService.getRandomSongs(size: 15, genre: genre, fromYear: fromYear, toYear: toYear)
+                            pool.append(contentsOf: yearSongs)
+                        }
+                    }
+                }
+
+            case .discovery:
+                if selectedGenres.isEmpty {
+                    pool = try await subsonicService.getRandomSongs(size: size * 2, fromYear: fromYear, toYear: toYear)
+                } else {
+                    for genre in selectedGenres {
+                        let rand = try await subsonicService.getRandomSongs(size: 20, genre: genre, fromYear: fromYear, toYear: toYear)
+                        pool.append(contentsOf: rand)
+                    }
+                }
+
+            case .deepCuts:
+                let basePool = try await subsonicService.getRandomSongs(
+                    size: max(50, size * 2),
+                    genre: selectedGenres.first,
+                    fromYear: fromYear,
+                    toYear: toYear
+                )
+                // Prefer tracks with fewer play counts
+                pool = basePool.sorted { ($0.playCount ?? 0) < ($1.playCount ?? 0) }
+
+            case .favoritesMix:
+                let starred = try await subsonicService.getStarred()
+                var favs = starred.songs
+                if !selectedGenres.isEmpty {
+                    let filtered = favs.filter { song in
+                        guard let g = song.genre else { return false }
+                        return selectedGenres.contains { g.localizedCaseInsensitiveContains($0) }
+                    }
+                    if !filtered.isEmpty { favs = filtered }
+                }
+                pool.append(contentsOf: favs)
+
+                // Expand with similar songs from a few favorites or matching genres
+                for seed in favs.shuffled().prefix(3) {
+                    if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: 10) {
+                        pool.append(contentsOf: sim)
+                    }
+                }
+                if pool.count < size {
+                    let genrePick = selectedGenres.first ?? favs.first?.genre
+                    let extra = try await subsonicService.getRandomSongs(size: size, genre: genrePick)
+                    pool.append(contentsOf: extra)
+                }
+
+            case .decadeMix:
+                let startY = fromYear ?? 1990
+                let endY = toYear ?? 2026
+                if selectedGenres.isEmpty {
+                    pool = try await subsonicService.getRandomSongs(size: size * 2, fromYear: startY, toYear: endY)
+                } else {
+                    for genre in selectedGenres {
+                        let songs = try await subsonicService.getRandomSongs(size: 20, genre: genre, fromYear: startY, toYear: endY)
+                        pool.append(contentsOf: songs)
+                    }
+                }
+
+            case .songRadio:
+                if let seed = seedSong {
+                    pool.append(seed)
+                    if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: size) {
+                        pool.append(contentsOf: sim)
+                    }
+                    if pool.count < size, let genre = seed.genre, !genre.isEmpty {
+                        let genreSongs = try await subsonicService.getSongsByGenre(genre: genre, count: size)
+                        pool.append(contentsOf: genreSongs)
+                    }
+                }
+                if pool.count < size {
+                    let extra = try await subsonicService.getRandomSongs(size: size, genre: selectedGenres.first)
+                    pool.append(contentsOf: extra)
+                }
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+
+        // Filter by year range if requested and server ignored it
+        if let fromY = fromYear, let toY = toYear {
+            let yearFiltered = pool.filter { song in
+                guard let y = song.year else { return true }
+                return y >= fromY && y <= toY
+            }
+            if !yearFiltered.isEmpty {
+                pool = yearFiltered
+            }
+        }
+
+        // Deduplicate & balance artists so same artist doesn't clump consecutively
+        let deduped = deduplicateAndBalance(pool, seedSong: seedSong, limit: size)
+        self.generatedPlaylistSongs = deduped
+        return deduped
+    }
+
+    private func deduplicateAndBalance(_ songs: [Song], seedSong: Song?, limit: Int) -> [Song] {
+        var seen = Set<String>()
+        var unique: [Song] = []
+        for song in songs {
+            if !seen.contains(song.id) {
+                seen.insert(song.id)
+                unique.append(song)
+            }
+        }
+
+        if let seed = seedSong {
+            unique.removeAll { $0.id == seed.id }
+            let rest = spreadArtists(unique.shuffled())
+            return Array(([seed] + rest).prefix(limit))
+        } else {
+            return Array(spreadArtists(unique.shuffled()).prefix(limit))
+        }
+    }
+
+    private func spreadArtists(_ songs: [Song]) -> [Song] {
+        var remaining = songs
+        var result: [Song] = []
+        while !remaining.isEmpty {
+            let lastArtist = result.last?.artist
+            if let idx = remaining.firstIndex(where: { $0.artist != lastArtist }) {
+                result.append(remaining.remove(at: idx))
+            } else {
+                result.append(remaining.removeFirst())
+            }
+        }
+        return result
+    }
+
+    public func saveGeneratedPlaylist(name: String, songs: [Song]) async -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !songs.isEmpty else { return false }
+        do {
+            _ = try await subsonicService.createPlaylist(name: trimmed, songIds: songs.map { $0.id })
+            await refreshPlaylists()
+            return true
+        } catch {
+            self.errorMessage = error.localizedDescription
+            return false
         }
     }
 }

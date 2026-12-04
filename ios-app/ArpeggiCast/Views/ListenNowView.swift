@@ -7,108 +7,208 @@ public struct ListenNowView: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    // Featured Albums Horizontal Scroll
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Featured Albums")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .padding(.horizontal)
+                VStack(alignment: .leading, spacing: 26) {
+                    // Jukebox Quick Control Banner
+                    jukeboxBanner
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 16) {
-                                ForEach(libraryVM.albums) { album in
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        AsyncImage(url: URL(string: album.coverArt ?? "")) { phase in
-                                            if let image = phase.image {
-                                                image.resizable().aspectRatio(contentMode: .fill)
-                                            } else {
-                                                Rectangle().fill(Color.gray.opacity(0.2))
-                                            }
-                                        }
-                                        .frame(width: 150, height: 150)
-                                        .cornerRadius(12)
-                                        .shadow(color: Color.black.opacity(0.3), radius: 8, x: 0, y: 4)
+                    // Made For You Smart Mixes
+                    if !libraryVM.smartMixPresets.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Made For You")
+                                .font(.title2.bold())
+                                .padding(.horizontal)
 
-                                        Text(album.title)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .lineLimit(1)
-                                            .frame(width: 150, alignment: .leading)
-
-                                        Text(album.artist)
-                                            .font(.system(size: 12))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                            .frame(width: 150, alignment: .leading)
-                                    }
-                                    .onTapGesture {
-                                        Task {
-                                            do {
-                                                let songs = try await libraryVM.subsonicService.getAlbumSongs(albumId: album.id)
-                                                if let firstSong = songs.first {
-                                                    playerVM.playTrack(firstSong, queue: songs, index: 0)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(spacing: 14) {
+                                    ForEach(libraryVM.smartMixPresets) { preset in
+                                        Button(action: {
+                                            Task {
+                                                let songs = await libraryVM.generatePlaylist(from: preset, size: 25)
+                                                if let first = songs.first {
+                                                    playerVM.playTrack(first, queue: songs, index: 0)
                                                 }
-                                            } catch {}
+                                            }
+                                        }) {
+                                            SmartMixCardView(preset: preset)
                                         }
+                                        .buttonStyle(.plain)
                                     }
                                 }
+                                .padding(.horizontal)
                             }
-                            .padding(.horizontal)
                         }
                     }
 
-                    // Recent Tracks List
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Recent Tracks")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .padding(.horizontal)
+                    // Recently Played Albums
+                    albumCarousel(title: "Recently Played", albums: libraryVM.albums)
 
-                        LazyVStack(spacing: 4) {
+                    // Heavy Rotation
+                    if !libraryVM.frequentAlbums.isEmpty {
+                        albumCarousel(title: "Heavy Rotation", albums: libraryVM.frequentAlbums)
+                    }
+
+                    // Quick Picks
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Quick Picks")
+                                .font(.title2.bold())
+                            Spacer()
+                            if !libraryVM.recentSongs.isEmpty {
+                                Button(action: {
+                                    playerVM.playShuffled(libraryVM.recentSongs)
+                                }) {
+                                    Label("Shuffle", systemImage: "shuffle")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(.pink)
+                                }
+                            }
+                        }
+                        .padding(.horizontal)
+
+                        LazyVStack(spacing: 2) {
                             ForEach(Array(libraryVM.recentSongs.enumerated()), id: \.element.id) { index, song in
-                                HStack(spacing: 12) {
-                                    AsyncImage(url: URL(string: song.coverArt ?? "")) { phase in
-                                        if let image = phase.image {
-                                            image.resizable().aspectRatio(contentMode: .fill)
-                                        } else {
-                                            Rectangle().fill(Color.gray.opacity(0.2))
+                                SongRowView(
+                                    song: song,
+                                    onTap: {
+                                        playerVM.playTrack(song, queue: libraryVM.recentSongs, index: index)
+                                    },
+                                    onStartRadio: { seed in
+                                        Task {
+                                            let radio = await libraryVM.generateSongRadio(seedSong: seed, size: 25)
+                                            if let first = radio.first {
+                                                playerVM.playTrack(first, queue: radio, index: 0)
+                                            }
                                         }
                                     }
-                                    .frame(width: 48, height: 48)
-                                    .cornerRadius(8)
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                    }
+                }
+                .padding(.vertical)
+                .padding(.bottom, 95)
+            }
+            .navigationTitle("Listen Now")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(action: {
+                        playerVM.isDevicePickerPresented = true
+                    }) {
+                        Image(systemName: playerVM.isJukeboxMode ? "hifispeaker.2.fill" : "airplayaudio")
+                            .foregroundColor(playerVM.isJukeboxMode ? .green : .pink)
+                    }
+                }
+            }
+            .refreshable {
+                libraryVM.loadInitialData()
+                playerVM.jukeboxService.refreshFullState()
+            }
+        }
+    }
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(song.title)
-                                            .font(.system(size: 15, weight: .medium))
-                                            .foregroundColor(playerVM.currentSong?.id == song.id ? .pink : .primary)
-                                            .lineLimit(1)
-                                        Text(song.artist)
-                                            .font(.system(size: 13))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                    }
+    private var jukeboxBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "hifispeaker.2.fill")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundColor(playerVM.isJukeboxMode ? .black : .green)
+                .frame(width: 40, height: 40)
+                .background(playerVM.isJukeboxMode ? Color.green : Color.green.opacity(0.18))
+                .cornerRadius(10)
 
-                                    Spacer()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playerVM.isJukeboxMode ? "Navidrome Jukebox Active" : "Navidrome Jukebox")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(.primary)
 
-                                    Text(song.formattedDuration)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                                .padding(.horizontal)
-                                .padding(.vertical, 6)
-                                .background(playerVM.currentSong?.id == song.id ? Color.pink.opacity(0.08) : Color.clear)
-                                .cornerRadius(8)
-                                .onTapGesture {
-                                    playerVM.playTrack(song, queue: libraryVM.recentSongs, index: index)
-                                }
+                if let jbSong = playerVM.jukeboxService.currentSong {
+                    Text("\(playerVM.jukeboxService.isPlaying ? "Playing" : "Paused"): \(jbSong.title) — \(jbSong.artist)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else if let err = playerVM.jukeboxService.lastError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                } else {
+                    Text("Control your Navidrome server speakers directly")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Spacer()
+
+            if playerVM.isJukeboxMode || playerVM.jukeboxService.isPlaying {
+                Button(action: {
+                    playerVM.jukeboxService.togglePlayPause()
+                }) {
+                    Image(systemName: playerVM.jukeboxService.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundColor(.green)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(playerVM.isJukeboxMode ? Color.green.opacity(0.55) : Color.white.opacity(0.08), lineWidth: 1)
+        )
+        .cornerRadius(14)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            playerVM.isDevicePickerPresented = true
+        }
+        .padding(.horizontal)
+    }
+
+    private func albumCarousel(title: String, albums: [Album]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title)
+                    .font(.title2.bold())
+                Spacer()
+                NavigationLink(destination: AlbumsGridView(title: title, albums: albums)) {
+                    Text("See All")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.pink)
+                }
+            }
+            .padding(.horizontal)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(albums) { album in
+                        NavigationLink(destination: AlbumDetailView(album: album)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ArtworkImage(urlString: album.coverArt, cornerRadius: 12)
+                                    .frame(width: 152, height: 152)
+                                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
+
+                                Text(album.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                    .frame(width: 152, alignment: .leading)
+
+                                Text(album.artist)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .frame(width: 152, alignment: .leading)
                             }
                         }
                     }
                 }
-                .padding(.vertical)
-                .padding(.bottom, 70) // Padding for MiniPlayer
+                .padding(.horizontal)
             }
-            .navigationTitle("Listen Now")
         }
     }
 }

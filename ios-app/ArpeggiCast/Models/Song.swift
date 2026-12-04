@@ -4,14 +4,20 @@ public struct Song: Identifiable, Codable, Hashable {
     public let id: String
     public let title: String
     public let artist: String
+    public let artistId: String?
     public let album: String?
     public let albumId: String?
     public let duration: Double
     public let track: Int?
+    public let discNumber: Int?
     public let year: Int?
     public let genre: String?
     public let coverArt: String?
     public var streamUrl: URL?
+    public let suffix: String?
+    public let bitRate: Int?
+    public let playCount: Int?
+    public var starred: Bool
 
     public var formattedDuration: String {
         guard duration > 0 else { return "0:00" }
@@ -20,29 +26,51 @@ public struct Song: Identifiable, Codable, Hashable {
         return String(format: "%d:%02d", mins, secs)
     }
 
+    public var qualityBadge: String? {
+        if let suffix = suffix?.uppercased(), !suffix.isEmpty {
+            if let bitRate = bitRate, bitRate > 0 {
+                return "\(suffix) • \(bitRate)k"
+            }
+            return suffix
+        }
+        return nil
+    }
+
     public init(
         id: String,
         title: String,
         artist: String,
+        artistId: String? = nil,
         album: String? = nil,
         albumId: String? = nil,
         duration: Double = 0,
         track: Int? = nil,
+        discNumber: Int? = nil,
         year: Int? = nil,
         genre: String? = nil,
         coverArt: String? = nil,
-        streamUrl: URL? = nil
+        streamUrl: URL? = nil,
+        suffix: String? = nil,
+        bitRate: Int? = nil,
+        playCount: Int? = nil,
+        starred: Bool = false
     ) {
         self.id = id
         self.title = title
         self.artist = artist
+        self.artistId = artistId
         self.album = album
         self.albumId = albumId
         self.duration = duration
         self.track = track
+        self.discNumber = discNumber
         self.year = year
         self.genre = genre
         self.coverArt = coverArt
         self.streamUrl = streamUrl
+        self.suffix = suffix
+        self.bitRate = bitRate
+        self.playCount = playCount
+        self.starred = starred
     }
 }

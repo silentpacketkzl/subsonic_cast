@@ -1,60 +1,36 @@
-# 📱 ArpeggiCast - Native iOS Subsonic Player with Speaker Casting
+# 📱 ArpeggiCast — Native iOS Navidrome Player & Jukebox Controller
 
-A **100% pure native iOS application** written in **Swift & SwiftUI** designed to stream music from **Navidrome / Subsonic** servers, featuring a built-in **Spotify Connect-style casting engine** to play music out of your computer's connected speakers.
+A **pure native iOS application** written in **Swift & SwiftUI** inspired by **Apple Music**, **Arpeggi**, **Cassette**, **Amperfy**, and **Yuzic**'s Navidrome Jukebox engine.
 
 ---
 
 ## 🌟 Architecture & Features
 
-- **Framework**: Native **SwiftUI** (iOS 16+) with Cupertino styling and dynamic color ambient blurs.
-- **Audio Engine**: Apple **AVFoundation** (`AVPlayer`, `AVAudioSession`) with background audio playback capability.
-- **Lock Screen Integration**: Native `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` for lock-screen scrubbing and playback controls.
-- **Subsonic API**: Built-in Swift client with **MD5 Token Authentication** (`u`, `t`, `s`, `v=1.16.1`, `f=json`).
-- **Spotify Connect Casting**: Uses native `URLSessionWebSocketTask` to stream / cast / control playback on the PC speakers with sub-100ms latency.
-
----
-
-## 📁 Native Project Structure
-
-```
-ios-app/
-├── Package.swift                    # Swift Package Manager manifest
-├── ArpeggiCast/
-│   ├── Info.plist                   # Background audio & local network permissions
-│   ├── ArpeggiCastApp.swift         # @main entry point
-│   ├── Models/
-│   │   ├── Song.swift               # Track model
-│   │   ├── Album.swift              # Album model
-│   │   └── CastDevice.swift         # Device target (Local vs Remote PC)
-│   ├── Services/
-│   │   ├── SubsonicService.swift    # Navidrome Subsonic REST API (MD5 Token auth)
-│   │   ├── AudioPlayerService.swift # AVPlayer + MPRemoteCommandCenter
-│   │   └── CastService.swift        # URLSessionWebSocketTask client for PC Speaker Casting
-│   ├── ViewModels/
-│   │   ├── PlayerViewModel.swift    # Playback state, queue, scrubber, casting handoff
-│   │   └── LibraryViewModel.swift   # Navidrome library fetching, caching, search
-│   └── Views/
-│       ├── MainTabView.swift        # Native Cupertino tab navigation
-│       ├── ListenNowView.swift      # Featured albums carousel & recent tracks
-│       ├── MiniPlayerView.swift     # Bottom floating mini-player bar
-│       ├── NowPlayingSheet.swift    # Full-screen Apple Music player with dynamic blur
-│       ├── DevicePickerSheet.swift  # Spotify Connect device selector ("Connect to a device")
-│       ├── SearchView.swift         # Real-time search
-│       └── SettingsView.swift       # Navidrome server credentials setup
-└── README.md
-```
+- **Apple Music / Arpeggi / Cassette UI Language**:
+  - 5-tab layout: **Listen Now**, **Library** (Playlists, Artists, Albums, Music Types, Favorites), **Auto Mix**, **Search** (with genre browse grid), and **Settings**.
+  - Full drill-down views (`AlbumDetailView`, `ArtistDetailView`, `PlaylistDetailView`, `GenreDetailView`).
+  - Dynamic album-artwork ambient color extraction (`ArtworkColorExtractor`) powering the full-screen `NowPlayingSheet`.
+- **Stable Navidrome Jukebox Engine (`JukeboxService`, Yuzic-inspired)**:
+  - Serializes `jukeboxControl.view` mutations (`set`, `start`, `stop`, `skip`, `add`, `remove`, `clear`, `shuffle`, `setGain`) with a mutation-epoch race guard so rapid controls never desync.
+  - Smooth 0.25s local position interpolation between server `status` polls with automatic queue reconciliation.
+  - Full playback control (play/pause, skip, seek via `skip&offset=`, volume/gain debounced, queue add/remove/play-next/shuffle/clear) plus seamless handoff between **This iPhone**, **Navidrome Jukebox**, **AirPlay**, and **PC Speakers**.
+- **Synced & Unsynced Lyrics View (`LyricsView`)**:
+  - Uses OpenSubsonic `getLyricsBySongId` (`structuredLyrics`) with LRC `[mm:ss.xx]` parsing and legacy `getLyrics` fallback.
+  - Auto-scrolling Apple Music typography with tap-to-seek on any lyric line (works both locally and on Navidrome Jukebox).
+- **Auto Playlist Creation (`AutoPlaylistView` & `LibraryViewModel`)**:
+  - Curate mixes by **Music Type / Genre**, **Era / Year Range**, and strategy (**Genre Blend**, **Discovery Mix**, **Deep Cuts**, **Favorites Mix**, **Time Machine**, **Instant Radio** via `getSimilarSongs2` + genre fallback).
+  - One-tap **Play on iPhone**, **Send to Jukebox**, or **Save to Navidrome Playlists** (`createPlaylist`).
 
 ---
 
 ## 🛠️ How to Build & Run on iPhone
 
 ### Option 1: Open in Xcode (on any Mac)
-1. Open the `ios-app/` folder in **Xcode 15+**.
+1. Open `ios-app/` in **Xcode 15+** (or run `xcodegen generate` in `ios-app/`).
 2. Select your connected iPhone or an iOS Simulator.
 3. Click **Run (Cmd + R)**.
 
 ### Option 2: Automatic Cloud Build (from Windows via GitHub Actions)
-1. Push this repository to GitHub.
-2. The workflow in [`.github/workflows/build-ios.yml`](../.github/workflows/build-ios.yml) will automatically run on a free macOS-14 cloud runner.
-3. Download the compiled `.ipa` artifact from the GitHub Actions tab.
-4. Install it on your iPhone using **AltStore**, **SideStore**, or **Sideloadly** from your Windows computer!
+1. Commit and push to GitHub.
+2. The workflow in [`.github/workflows/build-ios.yml`](../.github/workflows/build-ios.yml) runs `xcodegen generate` and builds `ArpeggiCast.ipa` on `macos-14`.
+3. Download the `ArpeggiCast-IPA` artifact from the GitHub Actions tab and sideload via **Sideloadly**, **AltStore**, or **SideStore**.

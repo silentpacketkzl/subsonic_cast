@@ -10,6 +10,19 @@ public struct Album: Identifiable, Codable, Hashable {
     public let duration: Double?
     public let year: Int?
     public let genre: String?
+    public var starred: Bool
+    public let playCount: Int?
+
+    public var formattedDuration: String {
+        guard let duration = duration, duration > 0 else { return "" }
+        let totalMins = Int(duration) / 60
+        if totalMins >= 60 {
+            let hrs = totalMins / 60
+            let mins = totalMins % 60
+            return "\(hrs) hr \(mins) min"
+        }
+        return "\(totalMins) min"
+    }
 
     public init(
         id: String,
@@ -20,7 +33,9 @@ public struct Album: Identifiable, Codable, Hashable {
         songCount: Int? = nil,
         duration: Double? = nil,
         year: Int? = nil,
-        genre: String? = nil
+        genre: String? = nil,
+        starred: Bool = false,
+        playCount: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -31,5 +46,7 @@ public struct Album: Identifiable, Codable, Hashable {
         self.duration = duration
         self.year = year
         self.genre = genre
+        self.starred = starred
+        self.playCount = playCount
     }
 }

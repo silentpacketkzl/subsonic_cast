@@ -9,30 +9,50 @@ public struct MainTabView: View {
             TabView(selection: $selectedTab) {
                 ListenNowView()
                     .tabItem {
-                        Label("Listen Now", systemImage: "play.circle.fill")
+                        Label("Listen Now", systemImage: "house.fill")
                     }
                     .tag(0)
+
+                LibraryView()
+                    .tabItem {
+                        Label("Library", systemImage: "music.note.list")
+                    }
+                    .tag(1)
+
+                AutoPlaylistView()
+                    .tabItem {
+                        Label("Auto Mix", systemImage: "sparkles")
+                    }
+                    .tag(2)
 
                 SearchView()
                     .tabItem {
                         Label("Search", systemImage: "magnifyingglass")
                     }
-                    .tag(1)
+                    .tag(3)
 
                 SettingsView()
                     .tabItem {
                         Label("Settings", systemImage: "gearshape.fill")
                     }
-                    .tag(2)
+                    .tag(4)
             }
             .accentColor(.pink)
 
             // Floating Mini-Player right above tab bar
             MiniPlayerView()
-                .padding(.bottom, 54)
+                .padding(.bottom, 52)
         }
         .sheet(isPresented: $playerVM.isNowPlayingSheetPresented) {
             NowPlayingSheet()
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { playerVM.isDevicePickerPresented && !playerVM.isNowPlayingSheetPresented },
+                set: { playerVM.isDevicePickerPresented = $0 }
+            )
+        ) {
+            DevicePickerSheet()
         }
     }
 }

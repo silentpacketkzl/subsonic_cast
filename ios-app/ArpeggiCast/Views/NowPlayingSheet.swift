@@ -1,191 +1,376 @@
 import SwiftUI
 
 public struct NowPlayingSheet: View {
+    public enum PanelMode {
+        case player
+        case lyrics
+        case queue
+    }
+
     @EnvironmentObject var playerVM: PlayerViewModel
     @Environment(\.dismiss) var dismiss
 
+    @State private var panelMode: PanelMode = .player
     @State private var isDraggingScrubber: Bool = false
     @State private var dragScrubberValue: Double = 0
-    @State private var localVolume: Float = 0.8
+    @State private var isDraggingVolume: Bool = false
+    @State private var dragVolumeValue: Float = 0.8
+
+    private var song: Song? {
+        playerVM.displayedSong
+    }
 
     public var body: some View {
         ZStack {
-            // Ambient Colorful Background Glow
-            LinearGradient(
-                colors: [
-                    playerVM.isCasting ? Color.green.opacity(0.3) : Color.pink.opacity(0.35),
-                    Color.purple.opacity(0.2),
-                    Color.black
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            // Dynamic Apple Music-style ambient glow
+            ZStack {
+                Color.black
+                RadialGradient(
+                    colors: [
+                        playerVM.colorExtractor.primaryColor.opacity(0.72),
+                        playerVM.colorExtractor.secondaryColor.opacity(0.45),
+                        Color.black.opacity(0.95)
+                    ],
+                    center: .topLeading,
+                    startRadius: 20,
+                    endRadius: 560
+                )
+                RadialGradient(
+                    colors: [
+                        playerVM.colorExtractor.secondaryColor.opacity(0.55),
+                        Color.clear
+                    ],
+                    center: .bottomTrailing,
+                    startRadius: 20,
+                    endRadius: 460
+                )
+            }
             .ignoresSafeArea()
-            .blur(radius: 60)
 
-            VStack(spacing: 24) {
-                // Drag handle
+            VStack(spacing: 14) {
+                // Drag Handle
                 Capsule()
-                    .fill(Color.white.opacity(0.25))
-                    .frame(width: 36, height: 5)
-                    .padding(.top, 12)
+                    .fill(Color.white.opacity(0.3))
+                    .frame(width: 38, height: 5)
+                    .padding(.top, 10)
 
-                // Top Bar
+                // Top Header Bar
                 HStack {
                     Button(action: { dismiss() }) {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(.white.opacity(0.7))
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(.white.opacity(0.8))
+                            .frame(width: 36, height: 36)
                     }
+
                     Spacer()
-                    Text("Now Playing")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white.opacity(0.6))
-                        .textCase(.uppercase)
-                    Spacer()
+
                     Button(action: {
                         playerVM.isDevicePickerPresented = true
                     }) {
-                        Image(systemName: playerVM.isCasting ? "hifispeaker.fill" : "airplayaudio")
-                            .font(.system(size: 18))
-                            .foregroundColor(playerVM.isCasting ? .green : .white.opacity(0.7))
-                    }
-                }
-                .padding(.horizontal, 24)
-
-                Spacer(minLength: 10)
-
-                // Big Album Artwork with Dynamic Scale
-                if let song = playerVM.currentSong {
-                    AsyncImage(url: URL(string: song.coverArt ?? "")) { phase in
-                        if let image = phase.image {
-                            image.resizable().aspectRatio(contentMode: .fill)
-                        } else {
-                            Rectangle().fill(Color.white.opacity(0.08))
+                        HStack(spacing: 6) {
+                            Image(systemName: outputIconName)
+                                .font(.system(size: 12, weight: .bold))
+                            Text(playerVM.activeDeviceName)
+                                .font(.system(size: 12, weight: .semibold))
                         }
+                        .foregroundColor(outputAccentColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Capsule())
                     }
-                    .frame(width: 280, height: 280)
-                    .cornerRadius(20)
-                    .shadow(color: playerVM.isCasting ? Color.green.opacity(0.3) : Color.black.opacity(0.6), radius: 24, x: 0, y: 12)
-                    .scaleEffect(playerVM.isPlaying ? 1.0 : 0.9)
-                    .animation(.spring(response: 0.4, dampingFraction: 0.7), value: playerVM.isPlaying)
+
+                    Spacer()
+
+                    if let current = song {
+                        Button(action: {
+                            playerVM.toggleStar(song: current)
+                        }) {
+                            Image(systemName: current.starred ? "heart.fill" : "heart")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(current.starred ? .pink : .white.opacity(0.8))
+                                .frame(width: 36, height: 36)
+                        }
+                    } else {
+                        Spacer().frame(width: 36)
+                    }
                 }
+                .padding(.horizontal, 20)
 
-                Spacer(minLength: 10)
-
-                // Track Title & Artist
-                if let song = playerVM.currentSong {
-                    VStack(spacing: 6) {
-                        Text(song.title)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                        Text(song.artist)
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundColor(.white.opacity(0.7))
-                            .lineLimit(1)
-
-                        if playerVM.isCasting {
-                            HStack(spacing: 6) {
-                                Circle().fill(Color.green).frame(width: 6, height: 6)
-                                Text("Playing on \(playerVM.activeDeviceName)")
-                                    .font(.caption)
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(.green)
-                            }
-                            .padding(.top, 4)
+                // Compact Header when in Lyrics or Queue mode
+                if panelMode != .player, let current = song {
+                    HStack(spacing: 12) {
+                        ArtworkImage(urlString: current.coverArt, cornerRadius: 8)
+                            .frame(width: 48, height: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(current.title)
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Text(current.artist)
+                                .font(.system(size: 13))
+                                .foregroundColor(.white.opacity(0.7))
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button(action: { playerVM.togglePlayPause() }) {
+                            Image(systemName: playerVM.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                .font(.system(size: 34))
+                                .foregroundColor(.white)
                         }
                     }
                     .padding(.horizontal, 24)
-                }
-
-                // Scrubber Slider
-                VStack(spacing: 6) {
-                    Slider(
-                        value: Binding(
-                            get: { isDraggingScrubber ? dragScrubberValue : playerVM.currentTime },
-                            set: { newValue in
-                                isDraggingScrubber = true
-                                dragScrubberValue = newValue
-                            }
-                        ),
-                        in: 0...max(1, playerVM.duration),
-                        onEditingChanged: { isEditing in
-                            if !isEditing {
-                                playerVM.seek(to: dragScrubberValue)
-                                isDraggingScrubber = false
-                            }
-                        }
-                    )
-                    .tint(.white)
-
-                    HStack {
-                        Text(formatSeconds(isDraggingScrubber ? dragScrubberValue : playerVM.currentTime))
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.5))
-                        Spacer()
-                        Text(formatSeconds(playerVM.duration))
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.5))
-                    }
-                }
-                .padding(.horizontal, 24)
-
-                // Playback Controls
-                HStack(spacing: 48) {
-                    Button(action: { playerVM.prev() }) {
-                        Image(systemName: "backward.fill")
-                            .font(.system(size: 26))
-                            .foregroundColor(.white)
-                    }
-
-                    Button(action: { playerVM.togglePlayPause() }) {
-                        Image(systemName: playerVM.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 38))
-                            .foregroundColor(.black)
-                            .frame(width: 72, height: 72)
-                            .background(Color.white)
-                            .clipShape(Circle())
-                            .shadow(color: Color.white.opacity(0.2), radius: 12)
-                    }
-
-                    Button(action: { playerVM.next() }) {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 26))
-                            .foregroundColor(.white)
-                    }
-                }
-
-                // Volume Slider
-                HStack(spacing: 14) {
-                    Image(systemName: "speaker.fill")
-                        .foregroundColor(.white.opacity(0.4))
-                        .font(.system(size: 12))
-
-                    Slider(value: $localVolume, in: 0...1) { editing in
-                        if !editing {
-                            playerVM.setVolume(localVolume)
+                    .padding(.vertical, 4)
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            panelMode = .player
                         }
                     }
-                    .tint(.white.opacity(0.6))
-
-                    Image(systemName: "speaker.wave.3.fill")
-                        .foregroundColor(.white.opacity(0.4))
-                        .font(.system(size: 12))
                 }
-                .padding(.horizontal, 32)
-                .padding(.bottom, 24)
+
+                // Main Content Panel
+                Group {
+                    switch panelMode {
+                    case .player:
+                        playerPanel
+                    case .lyrics:
+                        LyricsView()
+                    case .queue:
+                        QueueView()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Bottom Apple Music-Style Action Bar (Lyrics | Output | Queue)
+                HStack(spacing: 42) {
+                    Button(action: {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            panelMode = (panelMode == .lyrics) ? .player : .lyrics
+                        }
+                    }) {
+                        Image(systemName: panelMode == .lyrics ? "quote.bubble.fill" : "quote.bubble")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(panelMode == .lyrics ? .black : .white.opacity(0.85))
+                            .frame(width: 42, height: 34)
+                            .background(panelMode == .lyrics ? Color.white : Color.clear)
+                            .cornerRadius(10)
+                    }
+
+                    Button(action: {
+                        playerVM.isDevicePickerPresented = true
+                    }) {
+                        Image(systemName: outputIconName)
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(playerVM.isRemoteOutput ? outputAccentColor : .white.opacity(0.85))
+                            .frame(width: 42, height: 34)
+                    }
+
+                    Button(action: {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            panelMode = (panelMode == .queue) ? .player : .queue
+                        }
+                    }) {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(panelMode == .queue ? .black : .white.opacity(0.85))
+                            .frame(width: 42, height: 34)
+                            .background(panelMode == .queue ? Color.white : Color.clear)
+                            .cornerRadius(10)
+                    }
+                }
+                .padding(.bottom, 16)
             }
         }
         .sheet(isPresented: $playerVM.isDevicePickerPresented) {
             DevicePickerSheet()
         }
+        .onAppear {
+            dragVolumeValue = playerVM.volume
+            if let s = song {
+                playerVM.colorExtractor.updateColors(from: s.coverArt)
+                playerVM.loadLyricsIfNeeded(for: s)
+            }
+        }
+    }
+
+    private var playerPanel: some View {
+        VStack(spacing: 18) {
+            Spacer(minLength: 4)
+
+            if let current = song {
+                ArtworkImage(urlString: current.coverArt, cornerRadius: 18)
+                    .frame(width: 295, height: 295)
+                    .shadow(color: Color.black.opacity(0.55), radius: 26, x: 0, y: 14)
+                    .scaleEffect(playerVM.isPlaying ? 1.0 : 0.88)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.72), value: playerVM.isPlaying)
+            } else {
+                ArtworkImage(urlString: nil, cornerRadius: 18)
+                    .frame(width: 280, height: 280)
+            }
+
+            Spacer(minLength: 4)
+
+            // Title, Artist & Format Badge
+            if let current = song {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(current.title)
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+
+                        Text("\(current.artist)\(current.album.map { " — \($0)" } ?? "")")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+
+                    if let badge = current.qualityBadge {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white.opacity(0.85))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.15))
+                            .cornerRadius(6)
+                    }
+                }
+                .padding(.horizontal, 26)
+            }
+
+            // Scrubber
+            VStack(spacing: 6) {
+                Slider(
+                    value: Binding(
+                        get: { isDraggingScrubber ? dragScrubberValue : min(playerVM.currentTime, max(1, playerVM.duration)) },
+                        set: { newValue in
+                            isDraggingScrubber = true
+                            dragScrubberValue = newValue
+                        }
+                    ),
+                    in: 0...max(1, playerVM.duration),
+                    onEditingChanged: { isEditing in
+                        if !isEditing {
+                            playerVM.seek(to: dragScrubberValue)
+                            isDraggingScrubber = false
+                        }
+                    }
+                )
+                .tint(.white)
+
+                HStack {
+                    Text(formatSeconds(isDraggingScrubber ? dragScrubberValue : playerVM.currentTime))
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.white.opacity(0.6))
+                    Spacer()
+                    if playerVM.isJukeboxMode {
+                        Text("SERVER JUKEBOX")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.green)
+                    }
+                    Spacer()
+                    Text("-" + formatSeconds(max(0, playerVM.duration - (isDraggingScrubber ? dragScrubberValue : playerVM.currentTime))))
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.white.opacity(0.6))
+                }
+            }
+            .padding(.horizontal, 26)
+
+            // Main Transport Controls
+            HStack(spacing: 30) {
+                Button(action: { playerVM.toggleShuffle() }) {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(playerVM.isShuffleEnabled ? .pink : .white.opacity(0.55))
+                }
+
+                Button(action: { playerVM.prev() }) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 28))
+                        .foregroundColor(.white)
+                }
+
+                Button(action: { playerVM.togglePlayPause() }) {
+                    Image(systemName: playerVM.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 36))
+                        .foregroundColor(.black)
+                        .frame(width: 72, height: 72)
+                        .background(Color.white)
+                        .clipShape(Circle())
+                        .shadow(color: Color.white.opacity(0.22), radius: 12)
+                }
+
+                Button(action: { playerVM.next() }) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 28))
+                        .foregroundColor(.white)
+                }
+
+                Button(action: { playerVM.cycleRepeatMode() }) {
+                    Image(systemName: playerVM.repeatMode.systemImage)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(playerVM.repeatMode == .off ? .white.opacity(0.55) : .pink)
+                }
+            }
+
+            // Volume / Jukebox Gain Slider
+            HStack(spacing: 12) {
+                Image(systemName: "speaker.fill")
+                    .foregroundColor(.white.opacity(0.5))
+                    .font(.system(size: 12))
+
+                Slider(
+                    value: Binding(
+                        get: { isDraggingVolume ? dragVolumeValue : playerVM.volume },
+                        set: { newVal in
+                            isDraggingVolume = true
+                            dragVolumeValue = newVal
+                            if playerVM.isJukeboxMode {
+                                playerVM.setVolume(newVal)
+                            }
+                        }
+                    ),
+                    in: 0...1,
+                    onEditingChanged: { editing in
+                        if !editing {
+                            playerVM.setVolume(dragVolumeValue)
+                            isDraggingVolume = false
+                        }
+                    }
+                )
+                .tint(.white.opacity(0.8))
+
+                Image(systemName: "speaker.wave.3.fill")
+                    .foregroundColor(.white.opacity(0.5))
+                    .font(.system(size: 12))
+            }
+            .padding(.horizontal, 28)
+        }
+    }
+
+    private var outputIconName: String {
+        switch playerVM.outputMode {
+        case .local: return "airplayaudio"
+        case .jukebox: return "hifispeaker.2.fill"
+        case .pcCast: return "desktopcomputer"
+        }
+    }
+
+    private var outputAccentColor: Color {
+        switch playerVM.outputMode {
+        case .local: return .white.opacity(0.9)
+        case .jukebox: return .green
+        case .pcCast: return .cyan
+        }
     }
 
     private func formatSeconds(_ seconds: Double) -> String {
-        guard seconds > 0 && !seconds.isNaN else { return "0:00" }
-        let mins = Int(seconds) / 60
-        let secs = Int(seconds) % 60
+        guard seconds > 0 && !seconds.isNaN && !seconds.isInfinite else { return "0:00" }
+        let total = Int(seconds)
+        let mins = total / 60
+        let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
     }
 }

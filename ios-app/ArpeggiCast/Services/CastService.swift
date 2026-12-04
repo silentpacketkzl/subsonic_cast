@@ -20,10 +20,21 @@ public final class CastService: ObservableObject {
     private let clientId = "ios-" + UUID().uuidString.prefix(8)
 
     public init() {
-        connectToRelay()
+        let host = UserDefaults.standard.string(forKey: "cast_relay_host") ?? "100.66.160.147"
+        let port = UserDefaults.standard.integer(forKey: "cast_relay_port")
+        connectToRelay(host: host.isEmpty ? "100.66.160.147" : host, port: port > 0 ? port : 8080)
+    }
+
+    public func disconnect() {
+        pingTimer?.invalidate()
+        pingTimer = nil
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        webSocketTask = nil
+        isConnected = false
     }
 
     public func connectToRelay(host: String = "100.66.160.147", port: Int = 8080) {
+        disconnect()
         let urlString = "ws://\(host):\(port)/ws"
         guard let url = URL(string: urlString) else { return }
 

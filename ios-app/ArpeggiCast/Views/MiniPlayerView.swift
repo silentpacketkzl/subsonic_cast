@@ -3,64 +3,104 @@ import SwiftUI
 public struct MiniPlayerView: View {
     @EnvironmentObject var playerVM: PlayerViewModel
 
+    private var activeBorderColor: Color {
+        switch playerVM.outputMode {
+        case .local: return Color.white.opacity(0.12)
+        case .jukebox: return Color.green.opacity(0.55)
+        case .pcCast: return Color.cyan.opacity(0.5)
+        }
+    }
+
     public var body: some View {
-        if let song = playerVM.currentSong {
-            HStack(spacing: 12) {
-                // Album Art
-                AsyncImage(url: URL(string: song.coverArt ?? "")) { phase in
-                    if let image = phase.image {
-                        image.resizable().aspectRatio(contentMode: .fill)
-                    } else {
-                        Rectangle().fill(Color.gray.opacity(0.3))
+        if let song = playerVM.displayedSong {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    ArtworkImage(urlString: song.coverArt, cornerRadius: 8)
+                        .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+
+                        HStack(spacing: 5) {
+                            if playerVM.isJukeboxMode {
+                                Image(systemName: "hifispeaker.2.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.green)
+                                Text("Jukebox • \(song.artist)")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.green)
+                                    .lineLimit(1)
+                            } else if playerVM.isCasting {
+                                Image(systemName: "desktopcomputer")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.cyan)
+                                Text("\(playerVM.activeDeviceName) • \(song.artist)")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.cyan)
+                                    .lineLimit(1)
+                            } else {
+                                Text(song.artist)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    Spacer()
+
+                    Button(action: {
+                        playerVM.isDevicePickerPresented = true
+                    }) {
+                        Image(systemName: playerVM.isJukeboxMode ? "hifispeaker.2.fill" : (playerVM.isCasting ? "desktopcomputer" : "airplayaudio"))
+                            .font(.system(size: 17))
+                            .foregroundColor(playerVM.isJukeboxMode ? .green : (playerVM.isCasting ? .cyan : .primary))
+                            .padding(6)
+                    }
+
+                    Button(action: {
+                        playerVM.togglePlayPause()
+                    }) {
+                        Image(systemName: playerVM.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20))
+                            .foregroundColor(.primary)
+                            .padding(6)
+                    }
+
+                    Button(action: {
+                        playerVM.next()
+                    }) {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 17))
+                            .foregroundColor(.primary)
+                            .padding(6)
                     }
                 }
-                .frame(width: 42, height: 42)
-                .cornerRadius(8)
-                .clipped()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
 
-                // Track Info
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-                    Text(song.artist)
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                // Thin live progress bar
+                GeometryReader { geo in
+                    let pct = playerVM.duration > 0 ? min(1, max(0, playerVM.currentTime / playerVM.duration)) : 0
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.white.opacity(0.08))
+                        Rectangle()
+                            .fill(playerVM.isJukeboxMode ? Color.green : Color.pink)
+                            .frame(width: geo.size.width * pct)
+                    }
                 }
-
-                Spacer()
-
-                // Cast / Speaker Beacon
-                Button(action: {
-                    playerVM.isDevicePickerPresented = true
-                }) {
-                    Image(systemName: playerVM.isCasting ? "hifispeaker.fill" : "airplayaudio")
-                        .font(.system(size: 18))
-                        .foregroundColor(playerVM.isCasting ? Color.green : Color.primary)
-                        .padding(6)
-                }
-
-                // Play / Pause Button
-                Button(action: {
-                    playerVM.togglePlayPause()
-                }) {
-                    Image(systemName: playerVM.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20))
-                        .foregroundColor(.primary)
-                        .padding(6)
-                }
+                .frame(height: 2)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
             .background(.ultraThinMaterial)
             .cornerRadius(14)
             .overlay(
                 RoundedRectangle(cornerRadius: 14)
-                    .stroke(playerVM.isCasting ? Color.green.opacity(0.4) : Color.white.opacity(0.1), lineWidth: 1)
+                    .stroke(activeBorderColor, lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.3), radius: 10, x: 0, y: 4)
-            .padding(.horizontal, 12)
+            .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 5)
+            .padding(.horizontal, 10)
             .onTapGesture {
                 playerVM.isNowPlayingSheetPresented = true
             }

@@ -11,6 +11,10 @@ public struct CastDevice: Identifiable, Codable, Hashable {
         return id != "local"
     }
 
+    public var isJukebox: Bool {
+        return id == "navidrome-jukebox" || type == "jukebox"
+    }
+
     public init(id: String, name: String, type: String, isOnline: Bool = true, isCurrent: Bool = false) {
         self.id = id
         self.name = name
@@ -25,5 +29,13 @@ public struct CastDevice: Identifiable, Codable, Hashable {
         type: "local",
         isOnline: true,
         isCurrent: true
+    )
+
+    public static let jukeboxDevice = CastDevice(
+        id: "navidrome-jukebox",
+        name: "Navidrome Jukebox",
+        type: "jukebox",
+        isOnline: true,
+        isCurrent: false
     )
 }
