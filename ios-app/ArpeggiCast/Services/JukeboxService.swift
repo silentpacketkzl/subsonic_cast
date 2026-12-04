@@ -348,7 +348,7 @@ public final class JukeboxService: ObservableObject {
     public func addSongs(_ songs: [Song]) {
         guard !songs.isEmpty else { return }
         queue.append(contentsOf: songs)
-        DiagnosticLogger.log(.jukebox, "Jukebox playQueue: \(songs.count) tracks, startIndex=\(safeIndex), offset=\(offsetSeconds)s, autoStart=\(autoStart)")
+        DiagnosticLogger.log(.jukebox, "Jukebox addSongs: \(songs.count) track(s)")
         let ids = songs.map { $0.id }
         enqueueMutation { [subsonic] in
             try await subsonic.jukeboxAdd(songIds: ids)
