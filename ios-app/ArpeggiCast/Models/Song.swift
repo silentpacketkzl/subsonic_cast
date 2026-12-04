@@ -18,6 +18,9 @@ public struct Song: Identifiable, Codable, Hashable {
     public let bitRate: Int?
     public let playCount: Int?
     public var starred: Bool
+    public let sizeBytes: Int64?
+    public let contentType: String?
+    public let musicBrainzId: String?
 
     public var formattedDuration: String {
         guard duration > 0 else { return "0:00" }
@@ -53,7 +56,10 @@ public struct Song: Identifiable, Codable, Hashable {
         suffix: String? = nil,
         bitRate: Int? = nil,
         playCount: Int? = nil,
-        starred: Bool = false
+        starred: Bool = false,
+        sizeBytes: Int64? = nil,
+        contentType: String? = nil,
+        musicBrainzId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -72,5 +78,8 @@ public struct Song: Identifiable, Codable, Hashable {
         self.bitRate = bitRate
         self.playCount = playCount
         self.starred = starred
+        self.sizeBytes = sizeBytes
+        self.contentType = contentType
+        self.musicBrainzId = musicBrainzId
     }
 }

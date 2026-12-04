@@ -2,11 +2,10 @@ import SwiftUI
 
 public struct MainTabView: View {
     @EnvironmentObject var playerVM: PlayerViewModel
-    @State private var selectedTab: Int = 0
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: $selectedTab) {
+            TabView(selection: $playerVM.selectedTab) {
                 ListenNowView()
                     .tabItem {
                         Label("Listen Now", systemImage: "house.fill")
@@ -53,6 +52,14 @@ public struct MainTabView: View {
             )
         ) {
             DevicePickerSheet()
+        }
+        .sheet(
+            item: Binding(
+                get: { playerVM.isNowPlayingSheetPresented ? nil : playerVM.inspectedSong },
+                set: { playerVM.inspectedSong = $0 }
+            )
+        ) { inspected in
+            SongDetailSheet(song: inspected)
         }
     }
 }

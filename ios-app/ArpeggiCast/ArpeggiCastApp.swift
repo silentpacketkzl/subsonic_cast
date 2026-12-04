@@ -2,13 +2,14 @@ import SwiftUI
 
 @main
 struct ArpeggiCastApp: App {
-    @StateObject private var playerVM: PlayerViewModel
     @StateObject private var libraryVM: LibraryViewModel
+    @StateObject private var playerVM: PlayerViewModel
 
     init() {
         let sharedSubsonic = SubsonicService()
-        _playerVM = StateObject(wrappedValue: PlayerViewModel(subsonicService: sharedSubsonic))
-        _libraryVM = StateObject(wrappedValue: LibraryViewModel(subsonicService: sharedSubsonic))
+        let sharedLibrary = LibraryViewModel(subsonicService: sharedSubsonic)
+        _libraryVM = StateObject(wrappedValue: sharedLibrary)
+        _playerVM = StateObject(wrappedValue: PlayerViewModel(subsonicService: sharedSubsonic, libraryVM: sharedLibrary))
     }
 
     var body: some Scene {
@@ -16,6 +17,10 @@ struct ArpeggiCastApp: App {
             MainTabView()
                 .environmentObject(playerVM)
                 .environmentObject(libraryVM)
+                .environmentObject(OfflineCacheService.shared)
+                .environmentObject(NetworkMonitorService.shared)
+                .environmentObject(ExternalIntegrationsService.shared)
+                .environmentObject(DiagnosticLogger.shared)
                 .preferredColorScheme(.dark)
         }
     }

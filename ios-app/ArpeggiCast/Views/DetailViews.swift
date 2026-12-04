@@ -91,6 +91,18 @@ public struct AlbumDetailView: View {
                                 .cornerRadius(12)
                         }
                         .disabled(songs.isEmpty)
+
+                        Button(action: {
+                            playerVM.downloadSongs(songs)
+                        }) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.subheadline.weight(.bold))
+                                .padding(12)
+                                .background(Color.blue.opacity(0.18))
+                                .foregroundColor(.blue)
+                                .cornerRadius(12)
+                        }
+                        .disabled(songs.isEmpty)
                     }
                     .padding(.horizontal, 20)
                 }
@@ -264,6 +276,18 @@ public struct PlaylistDetailView: View {
                             .padding(12)
                             .background(Color.green.opacity(0.18))
                             .foregroundColor(.green)
+                            .cornerRadius(12)
+                    }
+                    .disabled(songs.isEmpty)
+
+                    Button(action: {
+                        playerVM.downloadSongs(songs)
+                    }) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.subheadline.weight(.bold))
+                            .padding(12)
+                            .background(Color.blue.opacity(0.18))
+                            .foregroundColor(.blue)
                             .cornerRadius(12)
                     }
                     .disabled(songs.isEmpty)

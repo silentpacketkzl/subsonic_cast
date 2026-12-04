@@ -11,13 +11,24 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var playlists: [Playlist] = []
     @Published public var starredSongs: [Song] = []
     @Published public var starredAlbums: [Album] = []
+    @Published public var starredSongIds: Set<String> = []
     @Published public var recentSongs: [Song] = []
 
+    // Search tab
     @Published public var searchResults: [Song] = []
     @Published public var searchAlbums: [Album] = []
     @Published public var searchArtists: [Artist] = []
     @Published public var searchQuery: String = ""
 
+    // Library tab contextual search (also driven from Now Playing artist/album click)
+    @Published public var librarySearchQuery: String = ""
+    @Published public var librarySearchScope: LibrarySearchScope = .all
+    @Published public var librarySearchSongs: [Song] = []
+    @Published public var librarySearchAlbums: [Album] = []
+    @Published public var librarySearchArtists: [Artist] = []
+    @Published public var isSearchingLibrary: Bool = false
+
+    // Auto Mix
     @Published public var smartMixPresets: [SmartMixPreset] = []
     @Published public var generatedPlaylistSongs: [Song] = []
     @Published public var generatedPlaylistTitle: String = "Custom Smart Mix"
@@ -42,7 +53,119 @@ public final class LibraryViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        $librarySearchQuery
+            .debounce(for: .milliseconds(250), scheduler: DispatchQueue.main)
+            .removeDuplicates()
+            .sink { [weak self] query in
+                Task {
+                    await self?.performLibrarySearch(query: query)
+                }
+            }
+            .store(in: &cancellables)
+
         loadInitialData()
+    }
+
+    public func isStarred(_ songId: String) -> Bool {
+        return starredSongIds.contains(songId)
+    }
+
+    public func toggleStar(song: Song, completion: ((Bool) -> Void)? = nil) {
+        let currentlyStarred = isStarred(song.id) || song.starred
+        let newState = !currentlyStarred
+
+        // Optimistic update everywhere
+        if newState {
+            starredSongIds.insert(song.id)
+            var updated = song
+            updated.starred = true
+            if !starredSongs.contains(where: { $0.id == song.id }) {
+                starredSongs.insert(updated, at: 0)
+            }
+        } else {
+            starredSongIds.remove(song.id)
+            starredSongs.removeAll { $0.id == song.id }
+        }
+
+        if let idx = recentSongs.firstIndex(where: { $0.id == song.id }) {
+            recentSongs[idx].starred = newState
+        }
+        if let idx = searchResults.firstIndex(where: { $0.id == song.id }) {
+            searchResults[idx].starred = newState
+        }
+        if let idx = librarySearchSongs.firstIndex(where: { $0.id == song.id }) {
+            librarySearchSongs[idx].starred = newState
+        }
+        if let idx = generatedPlaylistSongs.firstIndex(where: { $0.id == song.id }) {
+            generatedPlaylistSongs[idx].starred = newState
+        }
+        completion?(newState)
+
+        Task {
+            do {
+                try await subsonicService.setStarred(songId: song.id, starred: newState)
+                DiagnosticLogger.log(.info, "\(newState ? "Starred" : "Unstarred") '\(song.title)'")
+            } catch {
+                // Revert optimistic change on failure
+                DiagnosticLogger.log(.error, "Failed to \(newState ? "star" : "unstar") '\(song.title)': \(error.localizedDescription)")
+                if currentlyStarred {
+                    self.starredSongIds.insert(song.id)
+                    if !self.starredSongs.contains(where: { $0.id == song.id }) {
+                        self.starredSongs.insert(song, at: 0)
+                    }
+                } else {
+                    self.starredSongIds.remove(song.id)
+                    self.starredSongs.removeAll { $0.id == song.id }
+                }
+                completion?(currentlyStarred)
+            }
+        }
+    }
+
+    public func openLibrarySearch(query: String, scope: LibrarySearchScope) {
+        self.librarySearchScope = scope
+        self.librarySearchQuery = query
+        Task {
+            await performLibrarySearch(query: query)
+        }
+    }
+
+    public func performLibrarySearch(query: String) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            librarySearchSongs = []
+            librarySearchAlbums = []
+            librarySearchArtists = []
+            return
+        }
+
+        isSearchingLibrary = true
+        defer { isSearchingLibrary = false }
+
+        do {
+            let result = try await subsonicService.searchAll(query: trimmed)
+            self.librarySearchSongs = result.songs
+            self.librarySearchAlbums = result.albums
+            self.librarySearchArtists = result.artists
+            ingestStarredFlags(from: result.songs)
+        } catch {
+            // Local fallback filter if offline
+            self.librarySearchArtists = artists.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
+            self.librarySearchAlbums = albums.filter {
+                $0.title.localizedCaseInsensitiveContains(trimmed) ||
+                $0.artist.localizedCaseInsensitiveContains(trimmed)
+            }
+            self.librarySearchSongs = recentSongs.filter {
+                $0.title.localizedCaseInsensitiveContains(trimmed) ||
+                $0.artist.localizedCaseInsensitiveContains(trimmed)
+            }
+        }
+    }
+
+    public func ingestStarredFlags(from songs: [Song]) {
+        for s in songs where s.starred {
+            starredSongIds.insert(s.id)
+        }
     }
 
     public func loadInitialData() {
@@ -59,6 +182,7 @@ public final class LibraryViewModel: ObservableObject {
                 self.playlists = subsonicService.fallbackPlaylists
                 self.starredSongs = subsonicService.fallbackSongs.filter { $0.starred }
                 self.starredAlbums = subsonicService.fallbackAlbums.filter { $0.starred }
+                self.starredSongIds = Set(self.starredSongs.map { $0.id })
                 self.recentSongs = subsonicService.fallbackSongs
                 self.rebuildSmartMixPresets()
                 isLoading = false
@@ -87,21 +211,29 @@ public final class LibraryViewModel: ObservableObject {
                 self.playlists = pls
                 self.starredAlbums = starred.albums
                 self.starredSongs = starred.songs
+                self.starredSongIds = Set(starred.songs.map { $0.id })
                 self.recentSongs = randSongs
+                self.ingestStarredFlags(from: randSongs)
 
                 if self.recentSongs.isEmpty, let firstAlb = recent.first {
-                    self.recentSongs = (try? await subsonicService.getAlbumSongs(albumId: firstAlb.id)) ?? []
+                    let firstSongs = (try? await subsonicService.getAlbumSongs(albumId: firstAlb.id)) ?? []
+                    self.recentSongs = firstSongs
+                    self.ingestStarredFlags(from: firstSongs)
                 }
 
                 self.rebuildSmartMixPresets()
+                DiagnosticLogger.log(.info, "Synced Navidrome library: \(recent.count) recent albums, \(art.count) artists, \(gen.count) genres, \(starred.songs.count) favorites")
             } catch {
                 self.errorMessage = error.localizedDescription
+                DiagnosticLogger.log(.error, "Library sync failed: \(error.localizedDescription)")
                 if self.albums.isEmpty {
                     self.albums = subsonicService.fallbackAlbums
                     self.recentSongs = subsonicService.fallbackSongs
                     self.genres = subsonicService.fallbackGenres
                     self.artists = subsonicService.fallbackArtists
                     self.playlists = subsonicService.fallbackPlaylists
+                    self.starredSongs = subsonicService.fallbackSongs.filter { $0.starred }
+                    self.starredSongIds = Set(self.starredSongs.map { $0.id })
                     self.rebuildSmartMixPresets()
                 }
             }
@@ -113,6 +245,15 @@ public final class LibraryViewModel: ObservableObject {
         guard subsonicService.isConfigured else { return }
         if let pls = try? await subsonicService.getPlaylists() {
             self.playlists = pls
+        }
+    }
+
+    public func refreshStarred() async {
+        guard subsonicService.isConfigured else { return }
+        if let starred = try? await subsonicService.getStarred() {
+            self.starredAlbums = starred.albums
+            self.starredSongs = starred.songs
+            self.starredSongIds = Set(starred.songs.map { $0.id })
         }
     }
 
@@ -130,6 +271,7 @@ public final class LibraryViewModel: ObservableObject {
             searchResults = result.songs
             searchAlbums = result.albums
             searchArtists = result.artists
+            ingestStarredFlags(from: result.songs)
         } catch {
             searchResults = []
             searchAlbums = []
@@ -259,7 +401,6 @@ public final class LibraryViewModel: ObservableObject {
                     fromYear: fromYear,
                     toYear: toYear
                 )
-                // Prefer tracks with fewer play counts
                 pool = basePool.sorted { ($0.playCount ?? 0) < ($1.playCount ?? 0) }
 
             case .favoritesMix:
@@ -274,7 +415,6 @@ public final class LibraryViewModel: ObservableObject {
                 }
                 pool.append(contentsOf: favs)
 
-                // Expand with similar songs from a few favorites or matching genres
                 for seed in favs.shuffled().prefix(3) {
                     if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: 10) {
                         pool.append(contentsOf: sim)
@@ -304,6 +444,16 @@ public final class LibraryViewModel: ObservableObject {
                     if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: size) {
                         pool.append(contentsOf: sim)
                     }
+                    // Last.fm fallback enrichment if server has few similar matches
+                    if pool.count < size / 2 {
+                        let lfmTracks = await ExternalIntegrationsService.shared.fetchLastFmSimilarTrackTitles(song: seed, limit: 10)
+                        for item in lfmTracks {
+                            if let found = try? await subsonicService.search(query: "\(item.artist) \(item.track)"),
+                               let best = found.first {
+                                pool.append(best)
+                            }
+                        }
+                    }
                     if pool.count < size, let genre = seed.genre, !genre.isEmpty {
                         let genreSongs = try await subsonicService.getSongsByGenre(genre: genre, count: size)
                         pool.append(contentsOf: genreSongs)
@@ -318,7 +468,6 @@ public final class LibraryViewModel: ObservableObject {
             self.errorMessage = error.localizedDescription
         }
 
-        // Filter by year range if requested and server ignored it
         if let fromY = fromYear, let toY = toYear {
             let yearFiltered = pool.filter { song in
                 guard let y = song.year else { return true }
@@ -329,8 +478,8 @@ public final class LibraryViewModel: ObservableObject {
             }
         }
 
-        // Deduplicate & balance artists so same artist doesn't clump consecutively
         let deduped = deduplicateAndBalance(pool, seedSong: seedSong, limit: size)
+        ingestStarredFlags(from: deduped)
         self.generatedPlaylistSongs = deduped
         return deduped
     }
@@ -374,9 +523,11 @@ public final class LibraryViewModel: ObservableObject {
         do {
             _ = try await subsonicService.createPlaylist(name: trimmed, songIds: songs.map { $0.id })
             await refreshPlaylists()
+            DiagnosticLogger.log(.info, "Saved auto playlist '\(trimmed)' (\(songs.count) tracks)")
             return true
         } catch {
             self.errorMessage = error.localizedDescription
+            DiagnosticLogger.log(.error, "Failed saving playlist '\(trimmed)': \(error.localizedDescription)")
             return false
         }
     }

@@ -8,6 +8,8 @@ public struct NowPlayingSheet: View {
     }
 
     @EnvironmentObject var playerVM: PlayerViewModel
+    @EnvironmentObject var cacheService: OfflineCacheService
+    @EnvironmentObject var networkMonitor: NetworkMonitorService
     @Environment(\.dismiss) var dismiss
 
     @State private var panelMode: PanelMode = .player
@@ -84,16 +86,28 @@ public struct NowPlayingSheet: View {
                     Spacer()
 
                     if let current = song {
-                        Button(action: {
-                            playerVM.toggleStar(song: current)
-                        }) {
-                            Image(systemName: current.starred ? "heart.fill" : "heart")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundColor(current.starred ? .pink : .white.opacity(0.8))
-                                .frame(width: 36, height: 36)
+                        HStack(spacing: 4) {
+                            Button(action: {
+                                playerVM.inspectedSong = current
+                            }) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.8))
+                                    .frame(width: 32, height: 36)
+                            }
+
+                            let starred = playerVM.isStarred(current)
+                            Button(action: {
+                                playerVM.toggleStar(song: current)
+                            }) {
+                                Image(systemName: starred ? "heart.fill" : "heart")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundColor(starred ? .pink : .white.opacity(0.8))
+                                    .frame(width: 32, height: 36)
+                            }
                         }
                     } else {
-                        Spacer().frame(width: 36)
+                        Spacer().frame(width: 64)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -108,10 +122,15 @@ public struct NowPlayingSheet: View {
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundColor(.white)
                                 .lineLimit(1)
-                            Text(current.artist)
-                                .font(.system(size: 13))
-                                .foregroundColor(.white.opacity(0.7))
-                                .lineLimit(1)
+                            Button(action: {
+                                playerVM.navigateToLibrarySearch(query: current.artist, scope: .artist)
+                            }) {
+                                Text(current.artist)
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.white.opacity(0.75))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
                         }
                         Spacer()
                         Button(action: { playerVM.togglePlayPause() }) {
@@ -185,6 +204,9 @@ public struct NowPlayingSheet: View {
         .sheet(isPresented: $playerVM.isDevicePickerPresented) {
             DevicePickerSheet()
         }
+        .sheet(item: $playerVM.inspectedSong) { inspected in
+            SongDetailSheet(song: inspected)
+        }
         .onAppear {
             dragVolumeValue = playerVM.volume
             if let s = song {
@@ -195,45 +217,81 @@ public struct NowPlayingSheet: View {
     }
 
     private var playerPanel: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             Spacer(minLength: 4)
 
             if let current = song {
                 ArtworkImage(urlString: current.coverArt, cornerRadius: 18)
-                    .frame(width: 295, height: 295)
+                    .frame(width: 285, height: 285)
                     .shadow(color: Color.black.opacity(0.55), radius: 26, x: 0, y: 14)
                     .scaleEffect(playerVM.isPlaying ? 1.0 : 0.88)
                     .animation(.spring(response: 0.45, dampingFraction: 0.72), value: playerVM.isPlaying)
             } else {
                 ArtworkImage(urlString: nil, cornerRadius: 18)
-                    .frame(width: 280, height: 280)
+                    .frame(width: 270, height: 270)
             }
 
             Spacer(minLength: 4)
 
-            // Title, Artist & Format Badge
+            // Title, Tappable Artist & Album, Download + Quality Badge
             if let current = song {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(current.title)
                             .font(.system(size: 22, weight: .bold))
                             .foregroundColor(.white)
                             .lineLimit(1)
 
-                        Text("\(current.artist)\(current.album.map { " — \($0)" } ?? "")")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundColor(.white.opacity(0.72))
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Button(action: {
+                                playerVM.navigateToLibrarySearch(query: current.artist, scope: .artist)
+                            }) {
+                                Text(current.artist)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(.pink)
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+
+                            if let album = current.album, !album.isEmpty {
+                                Text("•")
+                                    .foregroundColor(.white.opacity(0.45))
+
+                                Button(action: {
+                                    playerVM.navigateToLibrarySearch(query: album, scope: .album)
+                                }) {
+                                    Text(album)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.78))
+                                        .lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
+
                     Spacer()
 
-                    if let badge = current.qualityBadge {
-                        Text(badge)
+                    HStack(spacing: 8) {
+                        let isDownloaded = cacheService.isDownloaded(current.id)
+                        Button(action: {
+                            if isDownloaded {
+                                cacheService.removeTrack(songId: current.id)
+                            } else {
+                                playerVM.downloadSong(current)
+                            }
+                        }) {
+                            Image(systemName: isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
+                                .font(.system(size: 19))
+                                .foregroundColor(isDownloaded ? .blue : .white.opacity(0.75))
+                        }
+
+                        Text(streamBadgeText(for: current))
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white.opacity(0.85))
+                            .foregroundColor(.white.opacity(0.88))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Color.white.opacity(0.15))
+                            .background(playerVM.isPlayingFromOfflineCache ? Color.blue.opacity(0.35) : Color.white.opacity(0.15))
                             .cornerRadius(6)
                     }
                 }
@@ -269,6 +327,10 @@ public struct NowPlayingSheet: View {
                         Text("SERVER JUKEBOX")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundColor(.green)
+                    } else if playerVM.isPlayingFromOfflineCache {
+                        Text("OFFLINE CACHED")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.blue)
                     }
                     Spacer()
                     Text("-" + formatSeconds(max(0, playerVM.duration - (isDraggingScrubber ? dragScrubberValue : playerVM.currentTime))))
@@ -348,6 +410,16 @@ public struct NowPlayingSheet: View {
             }
             .padding(.horizontal, 28)
         }
+    }
+
+    private func streamBadgeText(for song: Song) -> String {
+        if playerVM.isPlayingFromOfflineCache {
+            return "OFFLINE"
+        }
+        if networkMonitor.activeQuality == .original, let badge = song.qualityBadge {
+            return badge
+        }
+        return "\(networkMonitor.connectionType.rawValue) • \(networkMonitor.activeQuality.shortLabel)"
     }
 
     private var outputIconName: String {

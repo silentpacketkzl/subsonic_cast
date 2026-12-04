@@ -9,6 +9,7 @@ public enum PlaybackOutputMode: String, Equatable {
 
 @MainActor
 public final class PlayerViewModel: ObservableObject {
+    @Published public var selectedTab: Int = 0
     @Published public var currentSong: Song?
     @Published public var queue: [Song] = []
     @Published public var queueIndex: Int = 0
@@ -18,11 +19,16 @@ public final class PlayerViewModel: ObservableObject {
 
     @Published public var isNowPlayingSheetPresented: Bool = false
     @Published public var isDevicePickerPresented: Bool = false
+    @Published public var inspectedSong: Song?
 
     @Published public var currentLyrics: SongLyrics?
     @Published public var isLoadingLyrics: Bool = false
+    @Published public var currentMusicBrainzInfo: MusicBrainzInfo?
+    @Published public var isPlayingFromOfflineCache: Bool = false
+    @Published public var activeStreamQualityLabel: String = "Original"
 
     public let subsonicService: SubsonicService
+    public let libraryVM: LibraryViewModel
     public let localPlayer = AudioPlayerService()
     public let castService = CastService()
     public let jukeboxService: JukeboxService
@@ -31,6 +37,10 @@ public final class PlayerViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var lyricsCache: [String: SongLyrics] = [:]
     private var lastLoadedLyricsSongId: String?
+    private var scrobbledSongIds: Set<String> = []
+    private var listenAccumulatorSeconds: Double = 0
+    private var lastListenTickSongId: String?
+    private var listenTimer: Timer?
 
     public var isJukeboxMode: Bool {
         return outputMode == .jukebox
@@ -106,8 +116,9 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
-    public init(subsonicService: SubsonicService) {
+    public init(subsonicService: SubsonicService, libraryVM: LibraryViewModel) {
         self.subsonicService = subsonicService
+        self.libraryVM = libraryVM
         self.jukeboxService = JukeboxService(subsonicService: subsonicService)
 
         localPlayer.objectWillChange.sink { [weak self] _ in
@@ -124,6 +135,10 @@ public final class PlayerViewModel: ObservableObject {
         }.store(in: &cancellables)
 
         colorExtractor.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+
+        libraryVM.$starredSongIds.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
 
@@ -146,6 +161,30 @@ public final class PlayerViewModel: ObservableObject {
         if subsonicService.isConfigured {
             jukeboxService.startMonitoring()
         }
+
+        startListenTracker()
+    }
+
+    deinit {
+        listenTimer?.invalidate()
+    }
+
+    private func startListenTracker() {
+        listenTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isPlaying, let song = self.displayedSong else { return }
+                if self.lastListenTickSongId != song.id {
+                    self.lastListenTickSongId = song.id
+                    self.listenAccumulatorSeconds = 0
+                }
+                self.listenAccumulatorSeconds += 1.0
+                let targetThreshold = min(max(self.duration * 0.5, 30.0), 240.0)
+                if self.listenAccumulatorSeconds >= targetThreshold && !self.scrobbledSongIds.contains(song.id) {
+                    self.scrobbledSongIds.insert(song.id)
+                    self.submitFinalScrobble(for: song)
+                }
+            }
+        }
     }
 
     private func syncJukeboxDisplayedSong() {
@@ -157,21 +196,45 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     private func onSongChanged(_ song: Song) {
+        scrobbledSongIds.remove(song.id)
+        lastListenTickSongId = song.id
+        listenAccumulatorSeconds = 0
+        currentMusicBrainzInfo = nil
+
         colorExtractor.updateColors(from: song.coverArt)
         loadLyricsIfNeeded(for: song)
-        if subsonicService.isConfigured {
-            Task {
-                try? await subsonicService.scrobble(songId: song.id, submission: true)
+
+        // Enrich MusicBrainz + send Now Playing notifications
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if self.subsonicService.isConfigured {
+                try? await self.subsonicService.scrobble(songId: song.id, submission: false)
             }
+            if let mb = await ExternalIntegrationsService.shared.lookupMusicBrainz(song: song),
+               self.displayedSong?.id == song.id {
+                self.currentMusicBrainzInfo = mb
+            }
+            await ExternalIntegrationsService.shared.submitListenBrainz(song: song, isNowPlaying: true)
+            await ExternalIntegrationsService.shared.submitLastFm(song: song, isNowPlaying: true)
         }
     }
 
-    public func loadLyricsIfNeeded(for song: Song) {
-        if lastLoadedLyricsSongId == song.id && currentLyrics != nil {
+    private func submitFinalScrobble(for song: Song) {
+        Task {
+            if subsonicService.isConfigured {
+                try? await subsonicService.scrobble(songId: song.id, submission: true)
+            }
+            await ExternalIntegrationsService.shared.submitListenBrainz(song: song, isNowPlaying: false)
+            await ExternalIntegrationsService.shared.submitLastFm(song: song, isNowPlaying: false)
+        }
+    }
+
+    public func loadLyricsIfNeeded(for song: Song, forceRefresh: Bool = false) {
+        if !forceRefresh && lastLoadedLyricsSongId == song.id && currentLyrics != nil {
             return
         }
         lastLoadedLyricsSongId = song.id
-        if let cached = lyricsCache[song.id] {
+        if !forceRefresh, let cached = lyricsCache[song.id] {
             self.currentLyrics = cached
             self.isLoadingLyrics = false
             return
@@ -194,7 +257,56 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
+    public func isStarred(_ song: Song) -> Bool {
+        return libraryVM.isStarred(song.id) || song.starred
+    }
+
     // MARK: - Playback Controls
+
+    public func resolvedStreamURL(for song: Song) -> URL? {
+        let quality = NetworkMonitorService.shared.activeQuality
+        return subsonicService.getStreamUrl(songId: song.id, quality: quality) ?? song.streamUrl
+    }
+
+    private func playLocallyWithCache(_ song: Song, startTime: Double) {
+        let quality = NetworkMonitorService.shared.activeQuality
+        activeStreamQualityLabel = quality.shortLabel
+
+        if let cachedUrl = OfflineCacheService.shared.localFileURL(for: song.id) {
+            isPlayingOfflineCache = true
+            localPlayer.loadAndPlay(song: song, overrideUrl: cachedUrl, startTime: startTime)
+            return
+        }
+
+        isPlayingOfflineCache = false
+        let streamUrl = resolvedStreamURL(for: song)
+        localPlayer.loadAndPlay(song: song, overrideUrl: streamUrl, startTime: startTime)
+
+        if let url = streamUrl {
+            OfflineCacheService.shared.autoCacheIfNeeded(
+                song: song,
+                streamUrl: url,
+                qualityLabel: quality.shortLabel
+            )
+        }
+    }
+
+    public func downloadSong(_ song: Song) {
+        let quality = NetworkMonitorService.shared.activeQuality
+        guard let url = resolvedStreamURL(for: song) else { return }
+        OfflineCacheService.shared.downloadSong(song, streamUrl: url, qualityLabel: quality.shortLabel)
+    }
+
+    public func downloadSongs(_ songs: [Song]) {
+        let quality = NetworkMonitorService.shared.activeQuality
+        OfflineCacheService.shared.downloadSongs(
+            songs,
+            streamUrlProvider: { [weak self] song in
+                self?.resolvedStreamURL(for: song)
+            },
+            qualityLabel: quality.shortLabel
+        )
+    }
 
     public func playTrack(_ song: Song, queue: [Song] = [], index: Int = 0) {
         let resolvedQueue = queue.isEmpty ? [song] : queue
@@ -207,11 +319,13 @@ public final class PlayerViewModel: ObservableObject {
 
         switch outputMode {
         case .local:
-            localPlayer.loadAndPlay(song: song, startTime: 0)
+            playLocallyWithCache(song, startTime: 0)
         case .jukebox:
             jukeboxService.playQueue(resolvedQueue, startIndex: resolvedIndex, offsetSeconds: 0, autoStart: true)
         case .pcCast:
-            castService.play(song: song, position: 0)
+            var castSong = song
+            castSong.streamUrl = resolvedStreamURL(for: song)
+            castService.play(song: castSong, position: 0)
         }
     }
 
@@ -310,7 +424,7 @@ public final class PlayerViewModel: ObservableObject {
 
     private func handleLocalTrackEnded() {
         if repeatMode == .one, let song = currentSong {
-            localPlayer.loadAndPlay(song: song, startTime: 0)
+            playLocallyWithCache(song, startTime: 0)
             return
         }
         guard !queue.isEmpty else { return }
@@ -398,25 +512,35 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Favorites
+    // MARK: - Favorites (Centralized Synced Fix)
 
     public func toggleStar(song: Song, onUpdated: ((Bool) -> Void)? = nil) {
-        let newState = !song.starred
-        if var cur = currentSong, cur.id == song.id {
-            cur.starred = newState
-            currentSong = cur
+        libraryVM.toggleStar(song: song) { [weak self] newState in
+            guard let self = self else { return }
+            if var cur = self.currentSong, cur.id == song.id {
+                cur.starred = newState
+                self.currentSong = cur
+            }
+            if let idx = self.queue.firstIndex(where: { $0.id == song.id }) {
+                self.queue[idx].starred = newState
+            }
+            if let jbIdx = self.jukeboxService.queue.firstIndex(where: { $0.id == song.id }) {
+                self.jukeboxService.queue[jbIdx].starred = newState
+            }
+            if var inspected = self.inspectedSong, inspected.id == song.id {
+                inspected.starred = newState
+                self.inspectedSong = inspected
+            }
+            onUpdated?(newState)
         }
-        if let idx = queue.firstIndex(where: { $0.id == song.id }) {
-            queue[idx].starred = newState
-        }
-        if let jbIdx = jukeboxService.queue.firstIndex(where: { $0.id == song.id }) {
-            jukeboxService.queue[jbIdx].starred = newState
-        }
-        onUpdated?(newState)
+    }
 
-        Task {
-            try? await subsonicService.setStarred(songId: song.id, starred: newState)
-        }
+    // MARK: - Navigation Helpers (Now Playing -> Library Search)
+
+    public func navigateToLibrarySearch(query: String, scope: LibrarySearchScope) {
+        isNowPlayingSheetPresented = false
+        selectedTab = 1
+        libraryVM.openLibrarySearch(query: query, scope: scope)
     }
 
     // MARK: - Output Selection & Handoff
@@ -443,7 +567,7 @@ public final class PlayerViewModel: ObservableObject {
             if let song = activeSong {
                 self.currentSong = song
                 onSongChanged(song)
-                localPlayer.loadAndPlay(song: song, startTime: pos)
+                playLocallyWithCache(song, startTime: pos)
                 if !wasPlaying {
                     localPlayer.pause()
                 }

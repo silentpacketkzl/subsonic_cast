@@ -216,3 +216,130 @@ public struct SmartMixPreset: Identifiable, Hashable {
         self.accentHex = accentHex
     }
 }
+
+public enum AudioQualityPreset: String, CaseIterable, Identifiable, Codable {
+    case original = "original"
+    case mp3_320 = "mp3_320"
+    case mp3_256 = "mp3_256"
+    case mp3_192 = "mp3_192"
+    case mp3_128 = "mp3_128"
+    case aac_256 = "aac_256"
+    case opus_128 = "opus_128"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .original: return "Original (Lossless / Native)"
+        case .mp3_320: return "High (MP3 320 kbps)"
+        case .mp3_256: return "Standard+ (MP3 256 kbps)"
+        case .mp3_192: return "Balanced (MP3 192 kbps)"
+        case .mp3_128: return "Data Saver (MP3 128 kbps)"
+        case .aac_256: return "AAC 256 kbps"
+        case .opus_128: return "Opus 128 kbps"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .original: return "Original"
+        case .mp3_320: return "MP3 320k"
+        case .mp3_256: return "MP3 256k"
+        case .mp3_192: return "MP3 192k"
+        case .mp3_128: return "MP3 128k"
+        case .aac_256: return "AAC 256k"
+        case .opus_128: return "Opus 128k"
+        }
+    }
+
+    public var subsonicFormat: String? {
+        switch self {
+        case .original: return nil
+        case .mp3_320, .mp3_256, .mp3_192, .mp3_128: return "mp3"
+        case .aac_256: return "aac"
+        case .opus_128: return "opus"
+        }
+    }
+
+    public var maxBitRate: Int? {
+        switch self {
+        case .original: return nil
+        case .mp3_320: return 320
+        case .mp3_256, .aac_256: return 256
+        case .mp3_192: return 192
+        case .mp3_128, .opus_128: return 128
+        }
+    }
+}
+
+public enum NetworkConnectionType: String, Equatable {
+    case wifi = "Wi-Fi"
+    case cellular = "Cellular"
+    case other = "Network"
+}
+
+public struct CachedTrackRecord: Identifiable, Codable, Hashable {
+    public var id: String { song.id }
+    public var song: Song
+    public let localFileName: String
+    public let fileSizeBytes: Int64
+    public var isPinnedDownload: Bool
+    public var lastAccessedAt: Date
+    public let cachedAt: Date
+    public let qualityLabel: String
+
+    public var formattedSize: String {
+        let mb = Double(fileSizeBytes) / (1024.0 * 1024.0)
+        return String(format: "%.1f MB", mb)
+    }
+}
+
+public struct MusicBrainzInfo: Hashable {
+    public let recordingMBID: String?
+    public let artistMBID: String?
+    public let releaseMBID: String?
+    public let artistCountry: String?
+    public let disambiguation: String?
+    public let tags: [String]
+    public let releaseDate: String?
+    public let releaseTitle: String?
+
+    public var isEmpty: Bool {
+        return recordingMBID == nil && artistMBID == nil && tags.isEmpty && artistCountry == nil
+    }
+}
+
+public enum LibrarySearchScope: String, CaseIterable, Identifiable {
+    case all = "All"
+    case artist = "Artists"
+    case album = "Albums"
+    case song = "Songs"
+
+    public var id: String { rawValue }
+}
+
+public enum DiagnosticCategory: String, CaseIterable, Identifiable {
+    case info = "INFO"
+    case network = "NET"
+    case jukebox = "JUKEBOX"
+    case cache = "CACHE"
+    case lyrics = "LYRICS"
+    case scrobble = "SCROBBLE"
+    case error = "ERROR"
+
+    public var id: String { rawValue }
+}
+
+public struct DiagnosticLogEntry: Identifiable, Hashable {
+    public let id: UUID
+    public let timestamp: Date
+    public let category: DiagnosticCategory
+    public let message: String
+
+    public init(id: UUID = UUID(), timestamp: Date = Date(), category: DiagnosticCategory, message: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.category = category
+        self.message = message
+    }
+}

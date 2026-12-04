@@ -3,84 +3,220 @@ import SwiftUI
 public struct LibraryView: View {
     @EnvironmentObject var libraryVM: LibraryViewModel
     @EnvironmentObject var playerVM: PlayerViewModel
+    @EnvironmentObject var cacheService: OfflineCacheService
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
         GridItem(.flexible(), spacing: 14)
     ]
 
+    private var isSearching: Bool {
+        !libraryVM.librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    // Apple Music Library Menu List
-                    VStack(spacing: 0) {
-                        NavigationLink(destination: PlaylistsListView()) {
-                            libraryMenuRow(icon: "music.note.list", title: "Playlists", count: libraryVM.playlists.count)
-                        }
-                        Divider().padding(.leading, 52)
-
-                        NavigationLink(destination: ArtistsListView()) {
-                            libraryMenuRow(icon: "music.mic", title: "Artists", count: libraryVM.artists.count)
-                        }
-                        Divider().padding(.leading, 52)
-
-                        NavigationLink(destination: AlbumsGridView(title: "Albums", albums: libraryVM.albums)) {
-                            libraryMenuRow(icon: "square.stack", title: "Albums", count: libraryVM.albums.count)
-                        }
-                        Divider().padding(.leading, 52)
-
-                        NavigationLink(destination: GenresListView()) {
-                            libraryMenuRow(icon: "guitars", title: "Music Types & Genres", count: libraryVM.genres.count)
-                        }
-                        Divider().padding(.leading, 52)
-
-                        NavigationLink(destination: FavoritesView()) {
-                            libraryMenuRow(icon: "heart.fill", title: "Favorites", count: libraryVM.starredSongs.count)
-                        }
-                    }
-                    .background(Color.white.opacity(0.05))
-                    .cornerRadius(14)
-                    .padding(.horizontal)
-
-                    // Recently Added Grid
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Recently Added")
-                            .font(.title2.bold())
-                            .padding(.horizontal)
-
-                        LazyVGrid(columns: columns, spacing: 16) {
-                            ForEach(libraryVM.newestAlbums) { album in
-                                NavigationLink(destination: AlbumDetailView(album: album)) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ArtworkImage(urlString: album.coverArt, cornerRadius: 12)
-                                            .aspectRatio(1, contentMode: .fit)
-                                            .shadow(color: .black.opacity(0.3), radius: 6, x: 0, y: 3)
-
-                                        Text(album.title)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(.primary)
-                                            .lineLimit(1)
-
-                                        Text(album.artist)
-                                            .font(.system(size: 12))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal)
-                    }
+                if isSearching {
+                    librarySearchResultsView
+                } else {
+                    libraryMenuView
                 }
-                .padding(.vertical)
-                .padding(.bottom, 90)
             }
             .navigationTitle("Library")
+            .searchable(text: $libraryVM.librarySearchQuery, prompt: "Search Artists, Albums, Songs")
             .refreshable {
                 libraryVM.loadInitialData()
             }
         }
+    }
+
+    private var libraryMenuView: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(spacing: 0) {
+                NavigationLink(destination: PlaylistsListView()) {
+                    libraryMenuRow(icon: "music.note.list", title: "Playlists", count: libraryVM.playlists.count)
+                }
+                Divider().padding(.leading, 52)
+
+                NavigationLink(destination: ArtistsListView()) {
+                    libraryMenuRow(icon: "music.mic", title: "Artists", count: libraryVM.artists.count)
+                }
+                Divider().padding(.leading, 52)
+
+                NavigationLink(destination: AlbumsGridView(title: "Albums", albums: libraryVM.albums)) {
+                    libraryMenuRow(icon: "square.stack", title: "Albums", count: libraryVM.albums.count)
+                }
+                Divider().padding(.leading, 52)
+
+                NavigationLink(destination: GenresListView()) {
+                    libraryMenuRow(icon: "guitars", title: "Music Types & Genres", count: libraryVM.genres.count)
+                }
+                Divider().padding(.leading, 52)
+
+                NavigationLink(destination: FavoritesView()) {
+                    libraryMenuRow(icon: "heart.fill", title: "Favorites", count: libraryVM.starredSongs.count)
+                }
+                Divider().padding(.leading, 52)
+
+                NavigationLink(destination: OfflineDownloadsView()) {
+                    libraryMenuRow(
+                        icon: "arrow.down.circle.fill",
+                        title: "Downloaded & Cached",
+                        count: cacheService.records.count
+                    )
+                }
+            }
+            .background(Color.white.opacity(0.05))
+            .cornerRadius(14)
+            .padding(.horizontal)
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Recently Added")
+                    .font(.title2.bold())
+                    .padding(.horizontal)
+
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(libraryVM.newestAlbums) { album in
+                        NavigationLink(destination: AlbumDetailView(album: album)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ArtworkImage(urlString: album.coverArt, cornerRadius: 12)
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .shadow(color: .black.opacity(0.3), radius: 6, x: 0, y: 3)
+
+                                Text(album.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+
+                                Text(album.artist)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+        .padding(.vertical)
+        .padding(.bottom, 90)
+    }
+
+    private var librarySearchResultsView: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Picker("Scope", selection: $libraryVM.librarySearchScope) {
+                ForEach(LibrarySearchScope.allCases) { scope in
+                    Text(scope.rawValue).tag(scope)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+
+            if libraryVM.isSearchingLibrary {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 24)
+            } else {
+                let showArtists = (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .artist) && !libraryVM.librarySearchArtists.isEmpty
+                let showAlbums = (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .album) && !libraryVM.librarySearchAlbums.isEmpty
+                let showSongs = (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .song) && !libraryVM.librarySearchSongs.isEmpty
+
+                if !showArtists && !showAlbums && !showSongs {
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 38))
+                            .foregroundColor(.secondary)
+                        Text("No \(libraryVM.librarySearchScope == .all ? "results" : libraryVM.librarySearchScope.rawValue.lowercased()) for \"\(libraryVM.librarySearchQuery)\"")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 50)
+                } else {
+                    if showArtists {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Artists")
+                                .font(.headline)
+                                .padding(.horizontal)
+
+                            ForEach(libraryVM.librarySearchArtists) { artist in
+                                NavigationLink(destination: ArtistDetailView(artist: artist)) {
+                                    HStack(spacing: 12) {
+                                        ArtworkImage(urlString: artist.coverArt, cornerRadius: 24, fallbackIcon: "music.mic")
+                                            .frame(width: 48, height: 48)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(artist.name)
+                                                .font(.headline)
+                                                .foregroundColor(.primary)
+                                            if let count = artist.albumCount {
+                                                Text("\(count) albums")
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .padding(.horizontal)
+                                    .padding(.vertical, 6)
+                                }
+                            }
+                        }
+                    }
+
+                    if showAlbums {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Albums")
+                                .font(.headline)
+                                .padding(.horizontal)
+
+                            LazyVGrid(columns: columns, spacing: 14) {
+                                ForEach(libraryVM.librarySearchAlbums) { album in
+                                    NavigationLink(destination: AlbumDetailView(album: album)) {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ArtworkImage(urlString: album.coverArt, cornerRadius: 12)
+                                                .aspectRatio(1, contentMode: .fit)
+                                            Text(album.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundColor(.primary)
+                                                .lineLimit(1)
+                                            Text(album.artist)
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+
+                    if showSongs {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Songs")
+                                .font(.headline)
+                                .padding(.horizontal)
+
+                            LazyVStack(spacing: 2) {
+                                ForEach(Array(libraryVM.librarySearchSongs.enumerated()), id: \.element.id) { idx, song in
+                                    SongRowView(song: song, onTap: {
+                                        playerVM.playTrack(song, queue: libraryVM.librarySearchSongs, index: idx)
+                                    })
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical)
+        .padding(.bottom, 95)
     }
 
     private func libraryMenuRow(icon: String, title: String, count: Int) -> some View {
@@ -105,6 +241,92 @@ public struct LibraryView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
         .contentShape(Rectangle())
+    }
+}
+
+public struct OfflineDownloadsView: View {
+    @EnvironmentObject var cacheService: OfflineCacheService
+    @EnvironmentObject var playerVM: PlayerViewModel
+
+    public var body: some View {
+        List {
+            Section {
+                HStack {
+                    Text("Total Offline Storage")
+                    Spacer()
+                    Text(cacheService.formattedTotalSize)
+                        .foregroundColor(.secondary)
+                }
+                HStack {
+                    Text("Auto-Cache Limit")
+                    Spacer()
+                    Text(cacheService.autoCacheLimit == 0 ? "Off" : "Last \(cacheService.autoCacheLimit) songs")
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            let downloaded = cacheService.downloadedTracks
+            Section(header: Text("Downloaded (\(downloaded.count))")) {
+                if downloaded.isEmpty {
+                    Text("Use Download Offline on any song, album, or playlist.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(Array(downloaded.enumerated()), id: \.element.id) { idx, rec in
+                        HStack {
+                            SongRowView(song: rec.song, onTap: {
+                                let queue = downloaded.map { $0.song }
+                                playerVM.playTrack(rec.song, queue: queue, index: idx)
+                            })
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                cacheService.removeTrack(songId: rec.song.id)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+
+            let autoCached = cacheService.autoCachedTracks
+            Section(header: Text("Auto-Cached Recent (\(autoCached.count))")) {
+                if autoCached.isEmpty {
+                    Text("Recently played tracks are automatically cached here for offline playback.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(Array(autoCached.enumerated()), id: \.element.id) { idx, rec in
+                        SongRowView(song: rec.song, onTap: {
+                            let queue = autoCached.map { $0.song }
+                            playerVM.playTrack(rec.song, queue: queue, index: idx)
+                        })
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                cacheService.removeTrack(songId: rec.song.id)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Offline Music")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if !cacheService.downloadedTracks.isEmpty {
+                    Button("Play All") {
+                        let songs = cacheService.downloadedTracks.map { $0.song }
+                        if let first = songs.first {
+                            playerVM.playTrack(first, queue: songs, index: 0)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -270,18 +492,34 @@ public struct FavoritesView: View {
                 }
                 .padding(.horizontal)
 
-                LazyVStack(spacing: 2) {
-                    ForEach(Array(libraryVM.starredSongs.enumerated()), id: \.element.id) { idx, song in
-                        SongRowView(song: song, onTap: {
-                            playerVM.playTrack(song, queue: libraryVM.starredSongs, index: idx)
-                        })
+                if libraryVM.starredSongs.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "heart")
+                            .font(.system(size: 38))
+                            .foregroundColor(.secondary)
+                        Text("No Favorite Songs Yet")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+                } else {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(libraryVM.starredSongs.enumerated()), id: \.element.id) { idx, song in
+                            SongRowView(song: song, onTap: {
+                                playerVM.playTrack(song, queue: libraryVM.starredSongs, index: idx)
+                            })
+                        }
+                    }
+                    .padding(.horizontal, 6)
                 }
-                .padding(.horizontal, 6)
             }
             .padding(.vertical)
             .padding(.bottom, 90)
         }
         .navigationTitle("Favorites")
+        .refreshable {
+            await libraryVM.refreshStarred()
+        }
     }
 }

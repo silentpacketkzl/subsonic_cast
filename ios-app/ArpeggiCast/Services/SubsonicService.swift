@@ -131,11 +131,13 @@ public final class SubsonicService: ObservableObject {
 
         let (data, response) = try await session.data(from: url)
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
+            DiagnosticLogger.log(.error, "Subsonic \(endpoint) HTTP \(httpResponse.statusCode)")
             throw SubsonicError.httpError(httpResponse.statusCode)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let subResponse = json["subsonic-response"] as? [String: Any] else {
+            DiagnosticLogger.log(.error, "Subsonic \(endpoint) invalid JSON response")
             throw SubsonicError.decodingError("Missing subsonic-response")
         }
 
@@ -143,6 +145,7 @@ public final class SubsonicService: ObservableObject {
             let errObj = subResponse["error"] as? [String: Any]
             let code = errObj?["code"] as? Int ?? 0
             let msg = errObj?["message"] as? String ?? "Unknown Subsonic error"
+            DiagnosticLogger.log(.error, "Subsonic \(endpoint) error \(code): \(msg)")
             throw SubsonicError.apiError(code: code, message: msg)
         }
 
@@ -175,7 +178,7 @@ public final class SubsonicService: ObservableObject {
         let artist = dict["artist"] as? String ?? "Unknown Artist"
         let coverArtId = dict["coverArt"] as? String ?? id
         let coverUrl = getCoverArtUrl(coverArtId: coverArtId)?.absoluteString
-        let starred = (dict["starred"] as? String) != nil
+        let starred = (dict["starred"] as? String) != nil || (dict["starred"] as? Bool) == true
 
         return Album(
             id: id,
@@ -201,7 +204,8 @@ public final class SubsonicService: ObservableObject {
         let coverArtId = dict["coverArt"] as? String ?? albumId ?? id
         let coverUrl = getCoverArtUrl(coverArtId: coverArtId)?.absoluteString
         let durationVal = (dict["duration"] as? Double) ?? (dict["duration"] as? Int).map(Double.init) ?? 0
-        let starred = (dict["starred"] as? String) != nil
+        let starred = (dict["starred"] as? String) != nil || (dict["starred"] as? Bool) == true
+        let sizeVal = (dict["size"] as? Int64) ?? (dict["size"] as? Int).map(Int64.init)
 
         return Song(
             id: id,
@@ -220,7 +224,10 @@ public final class SubsonicService: ObservableObject {
             suffix: dict["suffix"] as? String,
             bitRate: dict["bitRate"] as? Int,
             playCount: dict["playCount"] as? Int,
-            starred: starred
+            starred: starred,
+            sizeBytes: sizeVal,
+            contentType: dict["contentType"] as? String,
+            musicBrainzId: dict["musicBrainzId"] as? String
         )
     }
 
@@ -387,10 +394,20 @@ public final class SubsonicService: ObservableObject {
         return (albums, artists, songs)
     }
 
+    public func getSong(songId: String) async throws -> Song? {
+        guard isConfigured else {
+            return fallbackSongs.first(where: { $0.id == songId })
+        }
+        let sub = try await requestSubsonic(endpoint: "getSong", queryPairs: [("id", songId)])
+        guard let songObj = sub["song"] as? [String: Any] else { return nil }
+        return mapSong(songObj)
+    }
+
     public func setStarred(songId: String, starred: Bool) async throws {
         guard isConfigured else { return }
         let endpoint = starred ? "star" : "unstar"
         _ = try await requestSubsonic(endpoint: endpoint, queryPairs: [("id", songId)])
+        DiagnosticLogger.log(.network, "Subsonic \(endpoint) succeeded for songId=\(songId)")
     }
 
     public func scrobble(songId: String, submission: Bool = true) async throws {
@@ -565,10 +582,19 @@ public final class SubsonicService: ObservableObject {
             return SongLyrics(isSynced: false, lines: lines, plainText: value, source: "plain")
         }
 
+        // 3. Fallback to LRCLIB auto-lyrics
+        if let lrclib = await ExternalIntegrationsService.shared.fetchLRCLIBLyrics(song: song) {
+            return lrclib
+        }
+
         return nil
     }
 
     public func parseLRC(_ raw: String) -> SongLyrics? {
+        return Self.parseLRCStatic(raw, source: "lrc")
+    }
+
+    public static func parseLRCStatic(_ raw: String, source: String = "lrc") -> SongLyrics? {
         let pattern = #"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
 
@@ -615,7 +641,7 @@ public final class SubsonicService: ObservableObject {
             isSynced: true,
             lines: sorted,
             plainText: plainLines.joined(separator: "\n"),
-            source: "lrc"
+            source: source
         )
     }
 
@@ -723,8 +749,13 @@ public final class SubsonicService: ObservableObject {
 
     // MARK: - Stream & Cover Art URLs
 
-    public func getStreamUrl(songId: String) -> URL? {
-        return buildUrl(endpoint: "stream", extraParams: ["id": songId])
+    public func getStreamUrl(songId: String, quality: AudioQualityPreset? = nil) -> URL? {
+        var pairs: [(String, String)] = [("id", songId)]
+        if let q = quality, let format = q.subsonicFormat, let maxRate = q.maxBitRate {
+            pairs.append(("format", format))
+            pairs.append(("maxBitRate", "\(maxRate)"))
+        }
+        return buildUrl(endpoint: "stream", queryPairs: pairs)
     }
 
     public func getCoverArtUrl(coverArtId: String, size: Int = 600) -> URL? {

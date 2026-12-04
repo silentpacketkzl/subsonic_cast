@@ -72,6 +72,7 @@ public struct ArtworkImage: View {
 public struct SongRowView: View {
     @EnvironmentObject var playerVM: PlayerViewModel
     @EnvironmentObject var libraryVM: LibraryViewModel
+    @EnvironmentObject var cacheService: OfflineCacheService
 
     let song: Song
     var showArtwork: Bool = true
@@ -81,6 +82,18 @@ public struct SongRowView: View {
 
     private var isCurrent: Bool {
         playerVM.displayedSong?.id == song.id
+    }
+
+    private var isStarred: Bool {
+        playerVM.isStarred(song)
+    }
+
+    private var isDownloaded: Bool {
+        cacheService.isDownloaded(song.id)
+    }
+
+    private var isCached: Bool {
+        cacheService.isCached(song.id)
     }
 
     public var body: some View {
@@ -125,7 +138,20 @@ public struct SongRowView: View {
 
             Spacer()
 
-            if song.starred {
+            if cacheService.activeDownloadIds.contains(song.id) {
+                ProgressView()
+                    .scaleEffect(0.7)
+            } else if isDownloaded {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundColor(.blue)
+            } else if isCached {
+                Image(systemName: "internaldrive")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary.opacity(0.7))
+            }
+
+            if isStarred {
                 Image(systemName: "heart.fill")
                     .font(.system(size: 12))
                     .foregroundColor(.pink)
@@ -161,6 +187,24 @@ public struct SongRowView: View {
                     Label("Play on Navidrome Jukebox", systemImage: "hifispeaker.fill")
                 }
 
+                Divider()
+
+                Button {
+                    if isDownloaded {
+                        cacheService.removeTrack(songId: song.id)
+                    } else {
+                        playerVM.downloadSong(song)
+                    }
+                } label: {
+                    Label(isDownloaded ? "Remove Download" : "Download Offline", systemImage: isDownloaded ? "trash" : "arrow.down.circle")
+                }
+
+                Button {
+                    playerVM.inspectedSong = song
+                } label: {
+                    Label("Song Details", systemImage: "info.circle")
+                }
+
                 if let onStartRadio = onStartRadio {
                     Button {
                         onStartRadio(song)
@@ -172,7 +216,7 @@ public struct SongRowView: View {
                 Button {
                     playerVM.toggleStar(song: song)
                 } label: {
-                    Label(song.starred ? "Remove Favorite" : "Favorite", systemImage: song.starred ? "heart.slash" : "heart")
+                    Label(isStarred ? "Remove Favorite" : "Favorite", systemImage: isStarred ? "heart.slash" : "heart")
                 }
             } label: {
                 Image(systemName: "ellipsis")

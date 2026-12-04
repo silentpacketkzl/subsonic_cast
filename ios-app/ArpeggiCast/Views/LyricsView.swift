@@ -22,36 +22,90 @@ public struct LyricsView: View {
         return match
     }
 
+    private func sourceLabel(_ source: String, synced: Bool) -> String {
+        switch source {
+        case "lrclib":
+            return synced ? "LRCLIB • Synced" : "LRCLIB • Plain"
+        case "structured":
+            return synced ? "OpenSubsonic • Synced" : "OpenSubsonic"
+        case "lrc":
+            return "Navidrome LRC • Synced"
+        default:
+            return synced ? "Synced Lyrics" : "Plain Lyrics"
+        }
+    }
+
     public var body: some View {
         ZStack(alignment: .bottom) {
             if playerVM.isLoadingLyrics {
                 VStack(spacing: 14) {
                     ProgressView()
                         .tint(.white)
-                    Text("Fetching lyrics from Navidrome...")
+                    Text("Fetching lyrics (Navidrome / LRCLIB)...")
                         .font(.subheadline)
                         .foregroundColor(.white.opacity(0.65))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let lyrics = playerVM.currentLyrics, !lyrics.isEmpty {
-                if lyrics.isSynced {
-                    syncedLyricsScroll(lyrics: lyrics)
-                } else {
-                    unsyncedLyricsScroll(lyrics: lyrics)
+                VStack(spacing: 0) {
+                    HStack {
+                        Text(sourceLabel(lyrics.source, synced: lyrics.isSynced))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.65))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.1))
+                            .clipShape(Capsule())
+
+                        Spacer()
+
+                        if let song = playerVM.displayedSong {
+                            Button(action: {
+                                playerVM.loadLyricsIfNeeded(for: song, forceRefresh: true)
+                            }) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.white.opacity(0.7))
+                                    .padding(6)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 26)
+                    .padding(.top, 4)
+
+                    if lyrics.isSynced {
+                        syncedLyricsScroll(lyrics: lyrics)
+                    } else {
+                        unsyncedLyricsScroll(lyrics: lyrics)
+                    }
                 }
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: "quote.bubble")
                         .font(.system(size: 44))
                         .foregroundColor(.white.opacity(0.35))
-                    Text("No Lyrics Available")
+                    Text("No Lyrics Found")
                         .font(.headline)
                         .foregroundColor(.white.opacity(0.85))
-                    Text("Add embedded USLT/SYLT tags or a sidecar .lrc file on your Navidrome server to display synced lyrics.")
+                    Text("Checked Navidrome and LRCLIB. Enable LRCLIB in Settings or add an .lrc file on your server.")
                         .font(.subheadline)
                         .foregroundColor(.white.opacity(0.55))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
+
+                    if let song = playerVM.displayedSong {
+                        Button(action: {
+                            playerVM.loadLyricsIfNeeded(for: song, forceRefresh: true)
+                        }) {
+                            Label("Retry Lyrics Lookup", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.15))
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -62,7 +116,7 @@ public struct LyricsView: View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 22) {
-                    Color.clear.frame(height: 24)
+                    Color.clear.frame(height: 16)
 
                     ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
                         let isActive = (index == activeLineIndex)
@@ -138,16 +192,12 @@ public struct LyricsView: View {
     private func unsyncedLyricsScroll(lyrics: SongLyrics) -> some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("LYRICS")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(.white.opacity(0.5))
-                    .padding(.top, 12)
-
                 Text(lyrics.plainText)
                     .font(.system(size: 20, weight: .semibold, design: .rounded))
                     .foregroundColor(.white.opacity(0.9))
                     .lineSpacing(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 12)
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 80)

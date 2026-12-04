@@ -76,9 +76,13 @@ public final class AudioPlayerService: ObservableObject {
         }
     }
 
-    public func loadAndPlay(song: Song, startTime: Double = 0) {
-        guard let url = song.streamUrl else { return }
+    public func loadAndPlay(song: Song, overrideUrl: URL? = nil, startTime: Double = 0) {
+        guard let url = overrideUrl ?? song.streamUrl else {
+            DiagnosticLogger.log(.error, "AudioPlayerService missing URL for '\(song.title)'")
+            return
+        }
         self.currentSong = song
+        DiagnosticLogger.log(.info, "Playing '\(song.title)' from \(url.isFileURL ? "offline cache" : "stream")")
 
         if let token = timeObserverToken {
             player?.removeTimeObserver(token)
