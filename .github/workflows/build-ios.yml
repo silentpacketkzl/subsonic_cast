@@ -26,17 +26,17 @@ jobs:
         run: |
           cd ios-app
           xcodegen generate
-          head -n 12 ArpeggiCast.xcodeproj/project.pbxproj
+          head -n 12 SubMusic.xcodeproj/project.pbxproj
 
       - name: Build and Archive iOS App
         run: |
           cd ios-app
-          xcodebuild -project ArpeggiCast.xcodeproj \
-            -scheme ArpeggiCast \
+          xcodebuild -project SubMusic.xcodeproj \
+            -scheme SubMusic \
             -destination "generic/platform=iOS" \
             -configuration Release \
             clean archive \
-            -archivePath build/ArpeggiCast.xcarchive \
+            -archivePath build/SubMusic.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -45,15 +45,15 @@ jobs:
       - name: Package IPA for Sideloading (AltStore / SideStore / Sideloadly)
         run: |
           mkdir -p Payload
-          cp -r ios-app/build/ArpeggiCast.xcarchive/Products/Applications/ArpeggiCast.app Payload/
-          zip -r ArpeggiCast.ipa Payload
+          cp -r ios-app/build/SubMusic.xcarchive/Products/Applications/SubMusic.app Payload/
+          zip -r SubMusic.ipa Payload
           echo "IPA packaging complete!"
-          ls -lh ArpeggiCast.ipa
+          ls -lh SubMusic.ipa
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ArpeggiCast-IPA
-          path: ArpeggiCast.ipa
+          name: SubMusic-IPA
+          path: SubMusic.ipa
           if-no-files-found: error
           retention-days: 14

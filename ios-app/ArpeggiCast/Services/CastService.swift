@@ -63,7 +63,7 @@ public final class CastService: ObservableObject {
         let msg: [String: Any] = [
             "type": "REGISTER",
             "id": clientId,
-            "name": "iPhone (ArpeggiCast)",
+            "name": "iPhone (SubMusic)",
             "clientType": "mobile-controller"
         ]
         send(json: msg)

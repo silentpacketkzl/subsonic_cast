@@ -30,7 +30,7 @@ public final class SubsonicService: ObservableObject {
     @Published public var relayHost: String = "100.66.160.147"
     @Published public var relayPort: Int = 8080
     public var password: String = ""
-    public let clientName: String = "ArpeggiCast-iOS"
+    public let clientName: String = "SubMusic-iOS"
     public let apiVersion: String = "1.16.1"
 
     private let session: URLSession
