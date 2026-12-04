@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private struct NowPlayingScrubberView: View {
     @EnvironmentObject var playerVM: PlayerViewModel
@@ -32,18 +33,10 @@ private struct NowPlayingScrubberView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundColor(.white.opacity(0.6))
                 Spacer()
-                if playerVM.isJukeboxMode {
-                    Text("SERVER JUKEBOX")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.green)
-                } else if playerVM.isPlayingFromOfflineCache {
-                    Text("OFFLINE CACHED")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.blue)
-                } else if playerVM.localPlayer.isGaplessArmed {
-                    Text("GAPLESS READY")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.cyan.opacity(0.9))
+                if let modeLabel = activeStatusLabel {
+                    Text(modeLabel)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.65))
                 }
                 Spacer()
                 Text("-" + formatSeconds(max(0, progress.duration - (isDraggingScrubber ? dragScrubberValue : progress.currentTime))))
@@ -54,12 +47,120 @@ private struct NowPlayingScrubberView: View {
         .padding(.horizontal, 26)
     }
 
+    private var activeStatusLabel: String? {
+        if playerVM.isJukeboxMode { return "JUKEBOX" }
+        if playerVM.isPlayingFromOfflineCache { return "OFFLINE" }
+        if playerVM.localPlayer.isGaplessArmed { return "GAPLESS" }
+        return nil
+    }
+
     private func formatSeconds(_ seconds: Double) -> String {
         guard seconds > 0 && !seconds.isNaN && !seconds.isInfinite else { return "0:00" }
         let total = Int(seconds)
         let mins = total / 60
         let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
+    }
+}
+
+private struct MarqueeContainer<Content: View>: View {
+    let key: String
+    var minHeight: CGFloat = 20
+    var spacing: CGFloat = 44
+    var speed: Double = 28
+    var pauseDuration: Double = 1.6
+    @ViewBuilder let content: () -> Content
+
+    @State private var containerWidth: CGFloat = 0
+    @State private var contentWidth: CGFloat = 0
+    @State private var contentHeight: CGFloat = 0
+    @State private var startDate: Date = Date()
+
+    private var shouldScroll: Bool {
+        contentWidth > containerWidth + 2 && containerWidth > 0
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: !shouldScroll)) { context in
+            let offset = currentOffset(at: context.date)
+
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: max(minHeight, contentHeight))
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { containerWidth = geo.size.width }
+                            .onChange(of: geo.size.width) { newWidth in
+                                containerWidth = newWidth
+                            }
+                    }
+                )
+                .overlay(alignment: .leading) {
+                    HStack(spacing: spacing) {
+                        content()
+                            .fixedSize(horizontal: true, vertical: false)
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear
+                                        .onAppear {
+                                            contentWidth = geo.size.width
+                                            contentHeight = geo.size.height
+                                        }
+                                        .onChange(of: geo.size) { newSize in
+                                            contentWidth = newSize.width
+                                            contentHeight = newSize.height
+                                        }
+                                }
+                            )
+
+                        if shouldScroll {
+                            content()
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .offset(x: offset)
+                }
+                .clipped()
+                .mask(
+                    LinearGradient(
+                        stops: edgeMaskStops(offset: offset),
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+        }
+        .onChange(of: key) { _ in
+            startDate = Date()
+        }
+    }
+
+    private func currentOffset(at date: Date) -> CGFloat {
+        guard shouldScroll else { return 0 }
+        let cycleWidth = contentWidth + spacing
+        let scrollDuration = Double(cycleWidth) / speed
+        let totalCycle = pauseDuration + scrollDuration
+        guard totalCycle > 0, scrollDuration > 0 else { return 0 }
+        let elapsed = max(0, date.timeIntervalSince(startDate))
+        let phase = elapsed.truncatingRemainder(dividingBy: totalCycle)
+        guard phase > pauseDuration else { return 0 }
+        let progress = min(1.0, (phase - pauseDuration) / scrollDuration)
+        return -CGFloat(progress) * cycleWidth
+    }
+
+    private func edgeMaskStops(offset: CGFloat) -> [Gradient.Stop] {
+        guard shouldScroll else {
+            return [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: 1)
+            ]
+        }
+        return [
+            .init(color: offset < -2 ? .clear : .black, location: 0.0),
+            .init(color: .black, location: 0.05),
+            .init(color: .black, location: 0.93),
+            .init(color: .clear, location: 1.0)
+        ]
     }
 }
 
@@ -79,34 +180,44 @@ public struct NowPlayingSheet: View {
     @State private var isDraggingVolume: Bool = false
     @State private var dragVolumeValue: Float = 0.8
     @State private var artworkDragOffset: CGFloat = 0
+    @State private var isTransitioningArtwork: Bool = false
+
+    private let artworkSize: CGFloat = 280
+    private let carouselStep: CGFloat = 310
 
     private var song: Song? {
         playerVM.displayedSong
     }
 
+    private var prevSong: Song? {
+        let q = playerVM.activeQueue
+        let idx = playerVM.activeQueueIndex
+        guard q.count > 1 else { return nil }
+        let prevIdx = (idx - 1 + q.count) % q.count
+        return q.indices.contains(prevIdx) ? q[prevIdx] : nil
+    }
+
+    private var nextSong: Song? {
+        let q = playerVM.activeQueue
+        let idx = playerVM.activeQueueIndex
+        guard q.count > 1 else { return nil }
+        let nextIdx = (idx + 1) % q.count
+        return q.indices.contains(nextIdx) ? q[nextIdx] : nil
+    }
+
     public var body: some View {
         ZStack {
-            // Dynamic Apple Music-style ambient glow
+            // Clean, velvety artwork-tinted background
             ZStack {
-                Color.black
-                RadialGradient(
+                Color(white: 0.05)
+                LinearGradient(
                     colors: [
-                        playerVM.colorExtractor.primaryColor.opacity(0.72),
-                        playerVM.colorExtractor.secondaryColor.opacity(0.45),
-                        Color.black.opacity(0.95)
-                    ],
-                    center: .topLeading,
-                    startRadius: 20,
-                    endRadius: 560
-                )
-                RadialGradient(
-                    colors: [
+                        playerVM.colorExtractor.primaryColor.opacity(0.75),
                         playerVM.colorExtractor.secondaryColor.opacity(0.55),
-                        Color.clear
+                        Color.black.opacity(0.92)
                     ],
-                    center: .bottomTrailing,
-                    startRadius: 20,
-                    endRadius: 460
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
             }
             .ignoresSafeArea()
@@ -114,19 +225,18 @@ public struct NowPlayingSheet: View {
             VStack(spacing: 14) {
                 // Drag Handle
                 Capsule()
-                    .fill(Color.white.opacity(0.3))
+                    .fill(Color.white.opacity(0.28))
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
 
-                // Top Header Bar
+                // Minimal Top Bar
                 HStack {
                     Button(action: { dismiss() }) {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(.white.opacity(0.8))
+                            .foregroundColor(.white.opacity(0.78))
                             .frame(width: 36, height: 36)
                     }
-
                     Spacer()
                 }
                 .padding(.horizontal, 20)
@@ -146,7 +256,7 @@ public struct NowPlayingSheet: View {
                             }) {
                                 Text(current.artist)
                                     .font(.system(size: 13))
-                                    .foregroundColor(.white.opacity(0.75))
+                                    .foregroundColor(.white.opacity(0.72))
                                     .lineLimit(1)
                             }
                             .buttonStyle(.plain)
@@ -180,37 +290,30 @@ public struct NowPlayingSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Bottom Apple Music-Style Action Bar (Lyrics | Signal Path | Output | Queue)
-                HStack(spacing: 30) {
+                // Clean Monochrome Bottom Action Bar (Lyrics | Output | Queue)
+                HStack(spacing: 48) {
                     Button(action: {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                             panelMode = (panelMode == .lyrics) ? .player : .lyrics
                         }
                     }) {
                         Image(systemName: panelMode == .lyrics ? "quote.bubble.fill" : "quote.bubble")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(panelMode == .lyrics ? .black : .white.opacity(0.85))
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(panelMode == .lyrics ? .black : .white.opacity(0.78))
                             .frame(width: 42, height: 34)
                             .background(panelMode == .lyrics ? Color.white : Color.clear)
                             .cornerRadius(10)
                     }
 
                     Button(action: {
-                        playerVM.isSignalPathPresented = true
-                    }) {
-                        Image(systemName: "waveform.path.ecg")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(.cyan.opacity(0.9))
-                            .frame(width: 42, height: 34)
-                    }
-
-                    Button(action: {
                         playerVM.isDevicePickerPresented = true
                     }) {
                         Image(systemName: outputIconName)
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(playerVM.isRemoteOutput ? outputAccentColor : .white.opacity(0.85))
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(playerVM.isRemoteOutput ? .black : .white.opacity(0.78))
                             .frame(width: 42, height: 34)
+                            .background(playerVM.isRemoteOutput ? Color.white : Color.clear)
+                            .cornerRadius(10)
                     }
 
                     Button(action: {
@@ -219,8 +322,8 @@ public struct NowPlayingSheet: View {
                         }
                     }) {
                         Image(systemName: "list.bullet")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(panelMode == .queue ? .black : .white.opacity(0.85))
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(panelMode == .queue ? .black : .white.opacity(0.78))
                             .frame(width: 42, height: 34)
                             .background(panelMode == .queue ? Color.white : Color.clear)
                             .cornerRadius(10)
@@ -252,35 +355,8 @@ public struct NowPlayingSheet: View {
             Spacer(minLength: 4)
 
             if let current = song {
-                ArtworkImage(urlString: current.coverArt, cornerRadius: 18)
-                    .frame(width: 280, height: 280)
-                    .shadow(color: Color.black.opacity(0.55), radius: 26, x: 0, y: 14)
-                    .scaleEffect(playerVM.isPlaying ? 1.0 : 0.88)
-                    .offset(x: artworkDragOffset)
-                    .opacity(1.0 - min(0.45, abs(Double(artworkDragOffset)) / 320.0))
-                    .animation(.spring(response: 0.45, dampingFraction: 0.72), value: playerVM.isPlaying)
-                    .gesture(
-                        DragGesture(minimumDistance: 20)
-                            .onChanged { value in
-                                if abs(value.translation.width) > abs(value.translation.height) {
-                                    artworkDragOffset = value.translation.width * 0.75
-                                }
-                            }
-                            .onEnded { value in
-                                let dx = value.translation.width
-                                let predicted = value.predictedEndTranslation.width
-                                if abs(dx) > abs(value.translation.height) {
-                                    if dx < -70 || predicted < -140 {
-                                        playerVM.next()
-                                    } else if dx > 70 || predicted > 140 {
-                                        playerVM.prev()
-                                    }
-                                }
-                                withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
-                                    artworkDragOffset = 0
-                                }
-                            }
-                    )
+                // Smooth 3-Card Adjacent Artwork Carousel
+                artworkCarousel(current: current)
 
                 // Below Album Art: Favorite (Left) | Format & Bitrate (Middle) | Song Info (Right)
                 HStack(spacing: 10) {
@@ -289,7 +365,7 @@ public struct NowPlayingSheet: View {
                     }) {
                         Image(systemName: playerVM.isStarred(current) ? "heart.fill" : "heart")
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(playerVM.isStarred(current) ? .pink : .white.opacity(0.85))
+                            .foregroundColor(playerVM.isStarred(current) ? .white : .white.opacity(0.7))
                             .frame(width: 36, height: 36)
                     }
 
@@ -298,20 +374,15 @@ public struct NowPlayingSheet: View {
                     Button(action: {
                         playerVM.isSignalPathPresented = true
                     }) {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(current.isLosslessCodec ? Color.cyan : Color.green)
-                                .frame(width: 6, height: 6)
-                            Text(streamBadgeText(for: current))
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(.white.opacity(0.92))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.14))
-                        .clipShape(Capsule())
+                        Text(streamBadgeText(for: current))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.9))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
                     }
 
                     Spacer()
@@ -321,7 +392,7 @@ public struct NowPlayingSheet: View {
                     }) {
                         Image(systemName: "info.circle")
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.85))
+                            .foregroundColor(.white.opacity(0.75))
                             .frame(width: 36, height: 36)
                     }
                 }
@@ -334,44 +405,47 @@ public struct NowPlayingSheet: View {
 
             Spacer(minLength: 4)
 
-            // Title, Tappable Artist & Album, Download Button
+            // Title, Tappable Artist & Album (auto-scrolling when too long), Download Button
             if let current = song {
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(current.title)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        MarqueeContainer(key: "title-\(current.id)-\(current.title)", minHeight: 27) {
+                            Text(current.title)
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
 
-                        HStack(spacing: 6) {
-                            Button(action: {
-                                playerVM.navigateToArtist(for: current)
-                            }) {
-                                Text(current.artist)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundColor(.pink)
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(.plain)
-
-                            if let album = current.album, !album.isEmpty {
-                                Text("•")
-                                    .foregroundColor(.white.opacity(0.45))
-
+                        MarqueeContainer(key: "meta-\(current.id)-\(current.artist)-\(current.album ?? "")", minHeight: 20) {
+                            HStack(spacing: 6) {
                                 Button(action: {
-                                    playerVM.navigateToAlbum(for: current)
+                                    playerVM.navigateToArtist(for: current)
                                 }) {
-                                    Text(album)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundColor(.white.opacity(0.78))
+                                    Text(current.artist)
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.82))
                                         .lineLimit(1)
                                 }
                                 .buttonStyle(.plain)
+
+                                if let album = current.album, !album.isEmpty {
+                                    Text("•")
+                                        .foregroundColor(.white.opacity(0.4))
+
+                                    Button(action: {
+                                        playerVM.navigateToAlbum(for: current)
+                                    }) {
+                                        Text(album)
+                                            .font(.system(size: 15, weight: .regular))
+                                            .foregroundColor(.white.opacity(0.6))
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                         }
                     }
-
-                    Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button(action: {
                         if cacheService.isDownloaded(current.id) {
@@ -382,8 +456,9 @@ public struct NowPlayingSheet: View {
                     }) {
                         Image(systemName: cacheService.isDownloaded(current.id) ? "arrow.down.circle.fill" : "arrow.down.circle")
                             .font(.system(size: 21))
-                            .foregroundColor(cacheService.isDownloaded(current.id) ? .blue : .white.opacity(0.78))
+                            .foregroundColor(cacheService.isDownloaded(current.id) ? .white : .white.opacity(0.68))
                     }
+                    .zIndex(1)
                 }
                 .padding(.horizontal, 26)
             }
@@ -396,7 +471,10 @@ public struct NowPlayingSheet: View {
                 Button(action: { playerVM.toggleShuffle() }) {
                     Image(systemName: "shuffle")
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(playerVM.isShuffleEnabled ? .pink : .white.opacity(0.55))
+                        .foregroundColor(playerVM.isShuffleEnabled ? .black : .white.opacity(0.6))
+                        .frame(width: 34, height: 30)
+                        .background(playerVM.isShuffleEnabled ? Color.white : Color.clear)
+                        .cornerRadius(8)
                 }
 
                 Button(action: { playerVM.prev() }) {
@@ -412,7 +490,7 @@ public struct NowPlayingSheet: View {
                         .frame(width: 72, height: 72)
                         .background(Color.white)
                         .clipShape(Circle())
-                        .shadow(color: Color.white.opacity(0.22), radius: 12)
+                        .shadow(color: Color.black.opacity(0.25), radius: 12)
                 }
 
                 Button(action: { playerVM.next() }) {
@@ -424,7 +502,10 @@ public struct NowPlayingSheet: View {
                 Button(action: { playerVM.cycleRepeatMode() }) {
                     Image(systemName: playerVM.repeatMode.systemImage)
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(playerVM.repeatMode == .off ? .white.opacity(0.55) : .pink)
+                        .foregroundColor(playerVM.repeatMode == .off ? .white.opacity(0.6) : .black)
+                        .frame(width: 34, height: 30)
+                        .background(playerVM.repeatMode == .off ? Color.clear : Color.white)
+                        .cornerRadius(8)
                 }
             }
 
@@ -453,13 +534,103 @@ public struct NowPlayingSheet: View {
                         }
                     }
                 )
-                .tint(.white.opacity(0.8))
+                .tint(.white.opacity(0.85))
 
                 Image(systemName: "speaker.wave.3.fill")
                     .foregroundColor(.white.opacity(0.5))
                     .font(.system(size: 12))
             }
             .padding(.horizontal, 28)
+        }
+    }
+
+    // MARK: - 3-Card Animated Artwork Carousel
+
+    @ViewBuilder
+    private func artworkCarousel(current: Song) -> some View {
+        ZStack {
+            if let prev = prevSong, artworkDragOffset > 2 {
+                carouselCard(urlString: prev.coverArt, offset: -carouselStep + artworkDragOffset, isPlayingScale: 1.0)
+            }
+
+            carouselCard(
+                urlString: current.coverArt,
+                offset: artworkDragOffset,
+                isPlayingScale: playerVM.isPlaying ? 1.0 : 0.90
+            )
+            .animation(.spring(response: 0.42, dampingFraction: 0.76), value: playerVM.isPlaying)
+
+            if let next = nextSong, artworkDragOffset < -2 {
+                carouselCard(urlString: next.coverArt, offset: carouselStep + artworkDragOffset, isPlayingScale: 1.0)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 296)
+        .clipped()
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    guard !isTransitioningArtwork else { return }
+                    if abs(value.translation.width) > abs(value.translation.height) {
+                        artworkDragOffset = value.translation.width
+                    }
+                }
+                .onEnded { value in
+                    guard !isTransitioningArtwork else { return }
+                    let dx = value.translation.width
+                    let predicted = value.predictedEndTranslation.width
+                    let isHorizontal = abs(dx) > abs(value.translation.height)
+
+                    if isHorizontal && (dx < -65 || predicted < -130) && nextSong != nil {
+                        commitSwipeTransition(targetOffset: -carouselStep) {
+                            playerVM.next()
+                        }
+                    } else if isHorizontal && (dx > 65 || predicted > 130) && prevSong != nil {
+                        commitSwipeTransition(targetOffset: carouselStep) {
+                            playerVM.prev()
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                            artworkDragOffset = 0
+                        }
+                    }
+                }
+        )
+    }
+
+    private func carouselCard(urlString: String?, offset: CGFloat, isPlayingScale: CGFloat) -> some View {
+        let progress = min(1.0, abs(offset) / carouselStep)
+        let scale = isPlayingScale * (1.0 - 0.14 * progress)
+        let opacity = 1.0 - 0.45 * Double(progress)
+        let tiltAngle = -Double(offset / carouselStep) * 8.0
+
+        return ArtworkImage(urlString: urlString, cornerRadius: 18)
+            .frame(width: artworkSize, height: artworkSize)
+            .shadow(color: Color.black.opacity(0.45), radius: 22, x: 0, y: 12)
+            .scaleEffect(scale)
+            .opacity(opacity)
+            .rotation3DEffect(.degrees(tiltAngle), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
+            .offset(x: offset)
+    }
+
+    private func commitSwipeTransition(targetOffset: CGFloat, action: @escaping () -> Void) {
+        isTransitioningArtwork = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        withAnimation(.easeOut(duration: 0.20)) {
+            artworkDragOffset = targetOffset
+        }
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 210_000_000)
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                action()
+                artworkDragOffset = 0
+            }
+            isTransitioningArtwork = false
         }
     }
 
@@ -486,14 +657,6 @@ public struct NowPlayingSheet: View {
         case .local: return "airplayaudio"
         case .jukebox: return "hifispeaker.2.fill"
         case .pcCast: return "desktopcomputer"
-        }
-    }
-
-    private var outputAccentColor: Color {
-        switch playerVM.outputMode {
-        case .local: return .white.opacity(0.9)
-        case .jukebox: return .green
-        case .pcCast: return .cyan
         }
     }
 }

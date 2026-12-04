@@ -17,6 +17,7 @@ public struct SettingsView: View {
     @State private var isTesting: Bool = false
 
     @State private var lbTestStatus: String = ""
+    @State private var amTestStatus: String = ""
     @State private var lastFmPassword: String = ""
     @State private var lastFmStatus: String = ""
 
@@ -27,6 +28,7 @@ public struct SettingsView: View {
                 playbackAndOfflineSectionGroup
                 integrationsSectionGroup
                 diagnosticsAndCastSectionGroup
+                aboutSectionGroup
             }
             .navigationTitle("Settings")
             .safeAreaInset(edge: .bottom) {
@@ -179,6 +181,41 @@ public struct SettingsView: View {
                 .disableAutocorrection(true)
         }
 
+        // 4b. AudioMuse-AI (Self-Hosted Sonic Analysis)
+        Section(
+            header: Text("AudioMuse-AI (Sonic Analysis)"),
+            footer: Text("Connect your self-hosted AudioMuse-AI server for CLAP text playlists, Sonic Paths & AI Clusters, or enable cassette-navidrome / Navidrome OpenSubsonic sonic plugins.")
+        ) {
+            Toggle("Enable AudioMuse-AI Server", isOn: $integrations.audioMuseEnabled)
+            if integrations.audioMuseEnabled {
+                TextField("AudioMuse-AI URL (http://192.168.1.100:8000)", text: $integrations.audioMuseUrl)
+                    .autocapitalization(.none)
+                    .disableAutocorrection(true)
+                    .keyboardType(.URL)
+
+                TextField("Username (Optional)", text: $integrations.audioMuseUsername)
+                    .autocapitalization(.none)
+                    .disableAutocorrection(true)
+
+                SecureField("Password (Optional)", text: $integrations.audioMusePassword)
+
+                Button("Test AudioMuse-AI Connection") {
+                    Task {
+                        let res = await integrations.testAudioMuseConnection()
+                        amTestStatus = res.message
+                    }
+                }
+
+                if !amTestStatus.isEmpty {
+                    Text(amTestStatus)
+                        .font(.footnote)
+                        .foregroundColor(amTestStatus.contains("✓") ? .green : .red)
+                }
+            }
+
+            Toggle("Navidrome OpenSubsonic Sonic Plugin", isOn: $integrations.audioMuseOpenSubsonicEnabled)
+        }
+
         // 5. ListenBrainz
         Section(
             header: Text("ListenBrainz"),
@@ -322,6 +359,65 @@ public struct SettingsView: View {
                         Text("\(logger.entries.count) events")
                             .font(.caption)
                             .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var aboutSectionGroup: some View {
+        // 10. About
+        Section(header: Text("About")) {
+            HStack {
+                Text("App Name")
+                Spacer()
+                Text("SubMusic")
+                    .foregroundColor(.secondary)
+            }
+
+            HStack {
+                Text("Version")
+                Spacer()
+                Text("1.0")
+                    .foregroundColor(.secondary)
+            }
+
+            HStack {
+                Text("Developer")
+                Spacer()
+                Text("Kyaw Zin Latt")
+                    .foregroundColor(.secondary)
+            }
+
+            if let githubURL = URL(string: "https://github.com/silentpacketkzl") {
+                Link(destination: githubURL) {
+                    HStack {
+                        Text("GitHub")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Text("github.com/silentpacketkzl")
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.caption)
+                        }
+                        .foregroundColor(.pink)
+                    }
+                }
+            }
+
+            if let repoURL = URL(string: "https://github.com/silentpacketkzl/subsonic_cast") {
+                Link(destination: repoURL) {
+                    HStack {
+                        Text("Source Code")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Text("subsonic_cast")
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.caption)
+                        }
+                        .foregroundColor(.pink)
                     }
                 }
             }

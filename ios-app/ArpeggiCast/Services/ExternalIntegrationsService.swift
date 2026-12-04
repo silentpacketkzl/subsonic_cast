@@ -32,6 +32,23 @@ public final class ExternalIntegrationsService: ObservableObject {
         didSet { UserDefaults.standard.set(listenBrainzToken, forKey: "ext_lb_token") }
     }
 
+    // AudioMuse-AI (Self-Hosted Sonic Analysis)
+    @Published public var audioMuseEnabled: Bool {
+        didSet { UserDefaults.standard.set(audioMuseEnabled, forKey: "ext_am_enabled") }
+    }
+    @Published public var audioMuseOpenSubsonicEnabled: Bool {
+        didSet { UserDefaults.standard.set(audioMuseOpenSubsonicEnabled, forKey: "ext_am_opensubsonic") }
+    }
+    @Published public var audioMuseUrl: String {
+        didSet { UserDefaults.standard.set(audioMuseUrl, forKey: "ext_am_url") }
+    }
+    @Published public var audioMuseUsername: String {
+        didSet { UserDefaults.standard.set(audioMuseUsername, forKey: "ext_am_username") }
+    }
+    @Published public var audioMusePassword: String {
+        didSet { UserDefaults.standard.set(audioMusePassword, forKey: "ext_am_password") }
+    }
+
     // Last.fm
     @Published public var lastFmEnabled: Bool {
         didSet { UserDefaults.standard.set(lastFmEnabled, forKey: "ext_lfm_enabled") }
@@ -73,6 +90,11 @@ public final class ExternalIntegrationsService: ObservableObject {
         self.lastFmApiSecret = defaults.string(forKey: "ext_lfm_api_secret") ?? ""
         self.lastFmUsername = defaults.string(forKey: "ext_lfm_username") ?? ""
         self.lastFmSessionKey = defaults.string(forKey: "ext_lfm_sk") ?? ""
+        self.audioMuseEnabled = defaults.bool(forKey: "ext_am_enabled")
+        self.audioMuseOpenSubsonicEnabled = defaults.object(forKey: "ext_am_opensubsonic") == nil ? true : defaults.bool(forKey: "ext_am_opensubsonic")
+        self.audioMuseUrl = defaults.string(forKey: "ext_am_url") ?? ""
+        self.audioMuseUsername = defaults.string(forKey: "ext_am_username") ?? ""
+        self.audioMusePassword = defaults.string(forKey: "ext_am_password") ?? ""
     }
 
     // MARK: - LRCLIB Auto Lyrics
@@ -688,5 +710,273 @@ public final class ExternalIntegrationsService: ObservableObject {
             }
         }
         return (0..<length).map { String(format: "%02x", digest[$0]) }.joined()
+    }
+
+    // MARK: - AudioMuse-AI Sonic Analysis Client
+
+    public var isAudioMuseDirectConfigured: Bool {
+        audioMuseEnabled && !normalizedAudioMuseBaseUrl.isEmpty
+    }
+
+    private var normalizedAudioMuseBaseUrl: String {
+        var raw = audioMuseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        if !raw.lowercased().hasPrefix("http://") && !raw.lowercased().hasPrefix("https://") {
+            raw = "http://" + raw
+        }
+        while raw.hasSuffix("/") {
+            raw.removeLast()
+        }
+        return raw
+    }
+
+    public func testAudioMuseConnection() async -> (success: Bool, message: String) {
+        let base = normalizedAudioMuseBaseUrl
+        guard !base.isEmpty else {
+            return (false, "✕ Please enter your AudioMuse-AI server URL.")
+        }
+
+        if let data = await performAudioMuseRequest(path: "/health"),
+           !data.isEmpty {
+            DiagnosticLogger.log(.network, "AudioMuse-AI /health succeeded")
+            return (true, "✓ Connected to AudioMuse-AI server!")
+        }
+        if let json = await performAudioMuseJSON(path: "/api/playlists") {
+            let clusters = parseAudioMuseClusters(from: json)
+            DiagnosticLogger.log(.network, "AudioMuse-AI /api/playlists succeeded (\(clusters.count) clusters)")
+            return (true, "✓ Connected to AudioMuse-AI (\(clusters.count) clusters)")
+        }
+        if await loginToAudioMuseIfNeeded() {
+            return (true, "✓ Authenticated to AudioMuse-AI server!")
+        }
+        return (false, "✕ Could not reach AudioMuse-AI at \(base)")
+    }
+
+    public func clapSearchAudioMuse(query: String, limit: Int = 25) async -> [AudioMuseTrackHit] {
+        guard isAudioMuseDirectConfigured else { return [] }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        // 1. Primary: POST /api/clap/search
+        if let json = await performAudioMuseJSON(
+            path: "/api/clap/search",
+            method: "POST",
+            jsonBody: ["query": trimmed, "limit": limit]
+        ) {
+            let hits = extractAudioMuseHits(from: json)
+            if !hits.isEmpty {
+                DiagnosticLogger.log(.network, "AudioMuse CLAP returned \(hits.count) hits for '\(trimmed)'")
+                return hits
+            }
+        }
+
+        // 2. Fallback: POST /chat/api/chatPlaylist (for AI chat planner setups)
+        if let json = await performAudioMuseJSON(
+            path: "/chat/api/chatPlaylist",
+            method: "POST",
+            jsonBody: ["userInput": trimmed]
+        ) {
+            let hits = extractAudioMuseHits(from: json)
+            if !hits.isEmpty {
+                DiagnosticLogger.log(.network, "AudioMuse chatPlaylist returned \(hits.count) hits for '\(trimmed)'")
+                return Array(hits.prefix(limit))
+            }
+        }
+
+        return []
+    }
+
+    public func similarTracksAudioMuse(song: Song, limit: Int = 25) async -> [AudioMuseTrackHit] {
+        guard isAudioMuseDirectConfigured else { return [] }
+
+        if let json = await performAudioMuseJSON(
+            path: "/api/similar_tracks",
+            queryItems: [
+                URLQueryItem(name: "item_id", value: song.id),
+                URLQueryItem(name: "n", value: "\(limit)"),
+                URLQueryItem(name: "eliminate_duplicates", value: "true")
+            ]
+        ) {
+            let hits = extractAudioMuseHits(from: json)
+            if !hits.isEmpty {
+                DiagnosticLogger.log(.network, "AudioMuse similar_tracks matched id='\(song.id)' (\(hits.count) hits)")
+                return hits
+            }
+        }
+
+        // Title + Artist fallback if media server IDs differ from AudioMuse catalog IDs
+        if let json = await performAudioMuseJSON(
+            path: "/api/similar_tracks",
+            queryItems: [
+                URLQueryItem(name: "title", value: song.title),
+                URLQueryItem(name: "artist", value: song.artist),
+                URLQueryItem(name: "n", value: "\(limit)"),
+                URLQueryItem(name: "eliminate_duplicates", value: "true")
+            ]
+        ) {
+            let hits = extractAudioMuseHits(from: json)
+            if !hits.isEmpty {
+                DiagnosticLogger.log(.network, "AudioMuse similar_tracks matched '\(song.title)' (\(hits.count) hits)")
+                return hits
+            }
+        }
+
+        return []
+    }
+
+    public func findPathAudioMuse(startSong: Song, endSong: Song, maxSteps: Int = 20) async -> [AudioMuseTrackHit] {
+        guard isAudioMuseDirectConfigured else { return [] }
+
+        if let json = await performAudioMuseJSON(
+            path: "/api/find_path",
+            queryItems: [
+                URLQueryItem(name: "start_song_id", value: startSong.id),
+                URLQueryItem(name: "end_song_id", value: endSong.id),
+                URLQueryItem(name: "max_steps", value: "\(maxSteps)")
+            ]
+        ) {
+            let hits = extractAudioMuseHits(from: json)
+            if !hits.isEmpty {
+                DiagnosticLogger.log(.network, "AudioMuse find_path returned \(hits.count) hops")
+                return hits
+            }
+        }
+
+        return []
+    }
+
+    public func fetchAudioMusePlaylists() async -> [AudioMuseClusterPlaylist] {
+        guard isAudioMuseDirectConfigured else { return [] }
+        guard let json = await performAudioMuseJSON(path: "/api/playlists") else { return [] }
+        return parseAudioMuseClusters(from: json)
+    }
+
+    private func performAudioMuseJSON(
+        path: String,
+        method: String = "GET",
+        queryItems: [URLQueryItem] = [],
+        jsonBody: [String: Any]? = nil
+    ) async -> Any? {
+        guard let data = await performAudioMuseRequest(
+            path: path,
+            method: method,
+            queryItems: queryItems,
+            jsonBody: jsonBody
+        ) else {
+            return nil
+        }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    private func performAudioMuseRequest(
+        path: String,
+        method: String = "GET",
+        queryItems: [URLQueryItem] = [],
+        jsonBody: [String: Any]? = nil,
+        allowReauth: Bool = true
+    ) async -> Data? {
+        let base = normalizedAudioMuseBaseUrl
+        guard !base.isEmpty else { return nil }
+
+        var comps = URLComponents(string: base + path)
+        if !queryItems.isEmpty {
+            comps?.queryItems = queryItems
+        }
+        guard let url = comps?.url else { return nil }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        if let jsonBody = jsonBody {
+            req.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if (code == 401 || code == 403), allowReauth, await loginToAudioMuseIfNeeded() {
+                return await performAudioMuseRequest(
+                    path: path,
+                    method: method,
+                    queryItems: queryItems,
+                    jsonBody: jsonBody,
+                    allowReauth: false
+                )
+            }
+            guard (200...299).contains(code) else {
+                DiagnosticLogger.log(.error, "AudioMuse \(path) HTTP \(code)")
+                return nil
+            }
+            return data
+        } catch {
+            DiagnosticLogger.log(.error, "AudioMuse \(path) failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func loginToAudioMuseIfNeeded() async -> Bool {
+        let user = audioMuseUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = audioMusePassword
+        guard !user.isEmpty || !pass.isEmpty else { return false }
+        let base = normalizedAudioMuseBaseUrl
+        guard let url = URL(string: base + "/login") else { return false }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = formUrlEncodedBody(["username": user, "password": pass])
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        if let (_, resp) = try? await session.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...399).contains(http.statusCode) {
+            DiagnosticLogger.log(.network, "AudioMuse-AI session authenticated")
+            return true
+        }
+        return false
+    }
+
+    private func extractAudioMuseHits(from json: Any) -> [AudioMuseTrackHit] {
+        var rawItems: [[String: Any]] = []
+        if let arr = json as? [[String: Any]] {
+            rawItems = arr
+        } else if let dict = json as? [String: Any] {
+            for key in ["results", "tracks", "playlist", "path", "items", "songs"] {
+                if let nested = dict[key] as? [[String: Any]], !nested.isEmpty {
+                    rawItems = nested
+                    break
+                }
+            }
+        }
+        return rawItems.compactMap { dict in
+            let itemId = (dict["item_id"] as? String)
+                ?? (dict["song_id"] as? String)
+                ?? (dict["id"] as? String)
+                ?? ""
+            let title = (dict["title"] as? String) ?? ""
+            let artist = (dict["author"] as? String) ?? (dict["artist"] as? String) ?? ""
+            guard !itemId.isEmpty || (!title.isEmpty && !artist.isEmpty) else { return nil }
+            let score = (dict["similarity"] as? Double)
+                ?? (dict["score"] as? Double)
+                ?? (dict["distance"] as? Double)
+            return AudioMuseTrackHit(itemId: itemId, title: title, artist: artist, score: score)
+        }
+    }
+
+    private func parseAudioMuseClusters(from json: Any) -> [AudioMuseClusterPlaylist] {
+        var array: [[String: Any]] = []
+        if let arr = json as? [[String: Any]] {
+            array = arr
+        } else if let dict = json as? [String: Any], let arr = dict["playlists"] as? [[String: Any]] {
+            array = arr
+        }
+        return array.enumerated().compactMap { idx, item in
+            let name = (item["name"] as? String) ?? (item["title"] as? String) ?? "Cluster #\(idx + 1)"
+            let id = (item["playlist_id"] as? String) ?? (item["id"] as? String) ?? "cluster-\(idx)"
+            let tracks = extractAudioMuseHits(from: item)
+            return AudioMuseClusterPlaylist(id: id, name: name, tracks: tracks)
+        }
     }
 }

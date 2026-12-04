@@ -4,25 +4,23 @@ import CoreImage
 
 @MainActor
 public final class ArtworkColorExtractor: ObservableObject {
-    @Published public var primaryColor: Color = Color(red: 0.98, green: 0.18, blue: 0.28)
-    @Published public var secondaryColor: Color = Color(red: 0.45, green: 0.16, blue: 0.72)
+    @Published public var primaryColor: Color = Color(red: 0.28, green: 0.14, blue: 0.22)
+    @Published public var secondaryColor: Color = Color(red: 0.14, green: 0.12, blue: 0.26)
 
     private var lastUrlString: String?
     private let context = CIContext(options: [.workingColorSpace: NSNull()])
 
     public func updateColors(from urlString: String?) {
         guard let urlString = urlString, !urlString.isEmpty else {
-            primaryColor = Color(red: 0.98, green: 0.18, blue: 0.28)
-            secondaryColor = Color(red: 0.45, green: 0.16, blue: 0.72)
+            primaryColor = Color(red: 0.28, green: 0.14, blue: 0.22)
+            secondaryColor = Color(red: 0.14, green: 0.12, blue: 0.26)
             return
         }
         guard urlString != lastUrlString else { return }
         lastUrlString = urlString
 
-        guard let url = URL(string: urlString) else { return }
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let uiImage = UIImage(data: data),
+            guard let uiImage = await ImageCacheService.shared.loadImage(from: urlString),
                   let ciImage = CIImage(image: uiImage) else { return }
 
             let extent = ciImage.extent
@@ -33,7 +31,7 @@ public final class ArtworkColorExtractor: ObservableObject {
             let bottomColor = averageColor(ciImage: ciImage, rect: bottomHalf)
 
             await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.6)) {
+                withAnimation(.easeInOut(duration: 0.55)) {
                     if let top = topColor { self.primaryColor = Color(top) }
                     if let bottom = bottomColor { self.secondaryColor = Color(bottom) }
                 }
@@ -63,14 +61,13 @@ public final class ArtworkColorExtractor: ObservableObject {
         var g = CGFloat(bitmap[1]) / 255.0
         var b = CGFloat(bitmap[2]) / 255.0
 
-        // Boost saturation slightly and clamp brightness so ambient glow stays rich on dark background
         var hue: CGFloat = 0
         var sat: CGFloat = 0
         var bri: CGFloat = 0
         var alpha: CGFloat = 1
         UIColor(red: r, green: g, blue: b, alpha: 1).getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha)
-        sat = min(1.0, max(0.35, sat * 1.25))
-        bri = min(0.75, max(0.28, bri))
+        sat = min(0.82, max(0.22, sat * 1.1))
+        bri = min(0.54, max(0.20, bri))
         let adjusted = UIColor(hue: hue, saturation: sat, brightness: bri, alpha: 1.0)
         adjusted.getRed(&r, green: &g, blue: &b, alpha: &alpha)
         return UIColor(red: r, green: g, blue: b, alpha: 1.0)

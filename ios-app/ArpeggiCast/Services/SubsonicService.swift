@@ -475,6 +475,43 @@ public final class SubsonicService: ObservableObject {
         return extractDictArray(container["song"]).map { mapSong($0) }
     }
 
+    // OpenSubsonic sonicSimilarity extension (cassette-navidrome / Navidrome AudioMuse-AI plugin)
+    public func getSonicSimilarTracks(id: String, count: Int = 25) async throws -> [Song] {
+        guard isConfigured else { return fallbackSongs.filter { $0.id != id } }
+        let sub = try await requestSubsonic(
+            endpoint: "getSonicSimilarTracks",
+            queryPairs: [("id", id), ("count", "\(count)")]
+        )
+        return parseSonicMatchArray(sub["sonicMatch"])
+    }
+
+    public func findSonicPath(startSongId: String, endSongId: String, count: Int = 25) async throws -> [Song] {
+        guard isConfigured else { return fallbackSongs }
+        let sub = try await requestSubsonic(
+            endpoint: "findSonicPath",
+            queryPairs: [
+                ("startSongId", startSongId),
+                ("endSongId", endSongId),
+                ("count", "\(count)")
+            ]
+        )
+        return parseSonicMatchArray(sub["sonicMatch"])
+    }
+
+    private func parseSonicMatchArray(_ raw: Any?) -> [Song] {
+        let items = extractDictArray(raw)
+        var songs: [Song] = []
+        songs.reserveCapacity(items.count)
+        for item in items {
+            if let entry = item["entry"] as? [String: Any] {
+                songs.append(mapSong(entry))
+            } else if item["id"] != nil {
+                songs.append(mapSong(item))
+            }
+        }
+        return songs
+    }
+
     // MARK: - Starred & Scrobble
 
     public func getStarred() async throws -> (albums: [Album], artists: [Artist], songs: [Song]) {

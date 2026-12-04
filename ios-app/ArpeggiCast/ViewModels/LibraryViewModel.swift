@@ -39,6 +39,8 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var generatedPlaylistSongs: [Song] = []
     @Published public var generatedPlaylistTitle: String = "Custom Smart Mix"
     @Published public var isGeneratingPlaylist: Bool = false
+    @Published public var audioMuseClusters: [AudioMuseClusterPlaylist] = []
+    @Published public var isLoadingAudioMuseClusters: Bool = false
 
     @Published public var isLoading: Bool = false
     @Published public var errorMessage: String?
@@ -474,11 +476,14 @@ public final class LibraryViewModel: ObservableObject {
     public func generateAutoPlaylist(
         strategy: AutoPlaylistStrategy,
         vibe: DynamicVibe? = nil,
+        audioMuseMode: AudioMuseMode = .clapPrompt,
         customMoodPrompt: String? = nil,
         selectedGenres: [String],
         fromYear: Int? = nil,
         toYear: Int? = nil,
         seedSong: Song? = nil,
+        endSeedSong: Song? = nil,
+        selectedCluster: AudioMuseClusterPlaylist? = nil,
         size: Int = 25
     ) async -> [Song] {
         isGeneratingPlaylist = true
@@ -561,6 +566,16 @@ public final class LibraryViewModel: ObservableObject {
                     if let found = try? await subsonicService.search(query: term) {
                         addCandidates(found, baseWeight: 1.8)
                     }
+                }
+
+                // 4b. AudioMuse-AI CLAP sonic boost if server is configured
+                if ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
+                    let amQuery = customTerms.isEmpty
+                        ? "\(activeVibe.rawValue) \(activeVibe.subtitle)"
+                        : "\(activeVibe.rawValue) \(customMoodPrompt ?? "")"
+                    let hits = await ExternalIntegrationsService.shared.clapSearchAudioMuse(query: amQuery, limit: size)
+                    let resolved = await resolveAudioMuseHits(hits, limit: size)
+                    addCandidates(resolved, baseWeight: 2.3)
                 }
 
                 // 5. Fallback fill with random songs respecting excluded genres + tempo/duration heuristic
@@ -747,6 +762,16 @@ public final class LibraryViewModel: ObservableObject {
             case .songRadio:
                 if let seed = seedSong {
                     scoredPool.append((seed, 10.0))
+                    if ExternalIntegrationsService.shared.audioMuseOpenSubsonicEnabled,
+                       let sonic = try? await subsonicService.getSonicSimilarTracks(id: seed.id, count: size),
+                       !sonic.isEmpty {
+                        addCandidates(sonic, baseWeight: 2.4)
+                    }
+                    if ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
+                        let hits = await ExternalIntegrationsService.shared.similarTracksAudioMuse(song: seed, limit: size)
+                        let resolved = await resolveAudioMuseHits(hits, limit: size)
+                        addCandidates(resolved, baseWeight: 2.4)
+                    }
                     if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: size) {
                         addCandidates(sim, baseWeight: 2.0)
                     }
@@ -772,6 +797,97 @@ public final class LibraryViewModel: ObservableObject {
                 if scoredPool.count < size {
                     let extra = try await subsonicService.getRandomSongs(size: size, genre: selectedGenres.first)
                     addCandidates(extra, baseWeight: 0.7)
+                }
+
+            case .audioMuseMix:
+                switch audioMuseMode {
+                case .clapPrompt:
+                    let activeVibe = vibe ?? .chill
+                    let trimmedPrompt = (customMoodPrompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let query: String
+                    if !trimmedPrompt.isEmpty {
+                        query = trimmedPrompt
+                    } else if !selectedGenres.isEmpty {
+                        query = "\(selectedGenres.joined(separator: " ")) \(activeVibe.rawValue)"
+                    } else {
+                        query = "\(activeVibe.rawValue) \(activeVibe.subtitle)"
+                    }
+
+                    let hits = await ExternalIntegrationsService.shared.clapSearchAudioMuse(query: query, limit: size)
+                    let resolved = await resolveAudioMuseHits(hits, limit: size)
+                    for (idx, song) in resolved.enumerated() {
+                        // Preserve top sonic relevance ordering gently
+                        scoredPool.append((song, 3.0 - Double(idx) * 0.04))
+                    }
+
+                    if scoredPool.isEmpty {
+                        self.errorMessage = ExternalIntegrationsService.shared.isAudioMuseDirectConfigured
+                            ? "AudioMuse CLAP returned no matches for '\(query)'."
+                            : "Configure your AudioMuse-AI Server URL in Settings for CLAP text playlists."
+                    }
+
+                case .similarTracks:
+                    if let seed = seedSong {
+                        scoredPool.append((seed, 10.0))
+                        if ExternalIntegrationsService.shared.audioMuseOpenSubsonicEnabled,
+                           let sonic = try? await subsonicService.getSonicSimilarTracks(id: seed.id, count: size),
+                           !sonic.isEmpty {
+                            for (idx, s) in sonic.enumerated() {
+                                scoredPool.append((s, 3.0 - Double(idx) * 0.04))
+                            }
+                        }
+                        if ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
+                            let hits = await ExternalIntegrationsService.shared.similarTracksAudioMuse(song: seed, limit: size)
+                            let resolved = await resolveAudioMuseHits(hits, limit: size)
+                            for (idx, s) in resolved.enumerated() {
+                                scoredPool.append((s, 3.0 - Double(idx) * 0.04))
+                            }
+                        }
+                        if scoredPool.count <= 1,
+                           let fallbackSim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: size) {
+                            addCandidates(fallbackSim, baseWeight: 1.8)
+                        }
+                    } else {
+                        self.errorMessage = "Select a seed track (or play a song) for Sonic Similarity."
+                    }
+
+                case .sonicPath:
+                    if let start = seedSong, let end = endSeedSong {
+                        var pathSongs: [Song] = []
+                        if ExternalIntegrationsService.shared.audioMuseOpenSubsonicEnabled,
+                           let osPath = try? await subsonicService.findSonicPath(startSongId: start.id, endSongId: end.id, count: size),
+                           !osPath.isEmpty {
+                            pathSongs = osPath
+                        } else if ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
+                            let hits = await ExternalIntegrationsService.shared.findPathAudioMuse(startSong: start, endSong: end, maxSteps: size)
+                            pathSongs = await resolveAudioMuseHits(hits, limit: size)
+                        }
+                        if !pathSongs.isEmpty {
+                            // Preserve exact transition path ordering without reshuffling
+                            let ordered = Array(pathSongs.prefix(size))
+                            ingestStarredFlags(from: ordered)
+                            self.generatedPlaylistSongs = ordered
+                            DiagnosticLogger.log(.info, "Generated AudioMuse Sonic Path (\(ordered.count) tracks)")
+                            return ordered
+                        } else {
+                            self.errorMessage = "Could not compute Sonic Path between '\(start.title)' and '\(end.title)'."
+                        }
+                    } else {
+                        self.errorMessage = "Pick both a Start Track and End Track for Sonic Path."
+                    }
+
+                case .clusters:
+                    if audioMuseClusters.isEmpty {
+                        await loadAudioMuseClusters()
+                    }
+                    if let cluster = selectedCluster ?? audioMuseClusters.first {
+                        let resolved = await resolveAudioMuseHits(cluster.tracks, limit: size)
+                        addCandidates(resolved, baseWeight: 2.5)
+                    } else {
+                        self.errorMessage = ExternalIntegrationsService.shared.isAudioMuseDirectConfigured
+                            ? "No AudioMuse-AI sonic clusters found."
+                            : "Enable AudioMuse-AI in Settings to load AI Cluster playlists."
+                    }
                 }
             }
         } catch {
@@ -800,6 +916,85 @@ public final class LibraryViewModel: ObservableObject {
     public func removeGeneratedSong(at index: Int) {
         guard generatedPlaylistSongs.indices.contains(index) else { return }
         generatedPlaylistSongs.remove(at: index)
+    }
+
+    public func loadAudioMuseClusters() async {
+        guard ExternalIntegrationsService.shared.isAudioMuseDirectConfigured else {
+            audioMuseClusters = []
+            return
+        }
+        isLoadingAudioMuseClusters = true
+        defer { isLoadingAudioMuseClusters = false }
+        let fetched = await ExternalIntegrationsService.shared.fetchAudioMusePlaylists()
+        self.audioMuseClusters = fetched
+    }
+
+    private func resolveAudioMuseHits(_ hits: [AudioMuseTrackHit], limit: Int) async -> [Song] {
+        guard !hits.isEmpty else { return [] }
+
+        // Fast O(1) lookup against cached allSongs by ID and title|artist
+        var byId: [String: Song] = [:]
+        var byKey: [String: Song] = [:]
+        for song in allSongs {
+            byId[song.id] = song
+            let key = "\(song.title.lowercased())|\(song.artist.lowercased())"
+            if byKey[key] == nil {
+                byKey[key] = song
+            }
+        }
+
+        var indexedResults: [(Int, Song)] = []
+        var unresolved: [(Int, AudioMuseTrackHit)] = []
+        let capped = Array(hits.prefix(limit))
+
+        for (idx, hit) in capped.enumerated() {
+            if !hit.itemId.isEmpty, let cached = byId[hit.itemId] {
+                indexedResults.append((idx, cached))
+            } else if !hit.title.isEmpty,
+                      !hit.artist.isEmpty,
+                      let cached = byKey["\(hit.title.lowercased())|\(hit.artist.lowercased())"] {
+                indexedResults.append((idx, cached))
+            } else {
+                unresolved.append((idx, hit))
+            }
+        }
+
+        if !unresolved.isEmpty {
+            await withTaskGroup(of: (Int, Song?).self) { group in
+                for (idx, hit) in unresolved {
+                    group.addTask { [subsonicService] in
+                        if !hit.itemId.isEmpty,
+                           let byServerId = try? await subsonicService.getSong(songId: hit.itemId) {
+                            return (idx, byServerId)
+                        }
+                        let searchQ = [hit.artist, hit.title].filter { !$0.isEmpty }.joined(separator: " ")
+                        if !searchQ.isEmpty,
+                           let matches = try? await subsonicService.search(query: searchQ) {
+                            let best = matches.first(where: {
+                                $0.title.localizedCaseInsensitiveContains(hit.title) &&
+                                $0.artist.localizedCaseInsensitiveContains(hit.artist)
+                            }) ?? matches.first
+                            return (idx, best)
+                        }
+                        return (idx, nil)
+                    }
+                }
+                for await (idx, song) in group {
+                    if let song = song {
+                        indexedResults.append((idx, song))
+                    }
+                }
+            }
+        }
+
+        var seenIds = Set<String>()
+        var orderedSongs: [Song] = []
+        for (_, song) in indexedResults.sorted(by: { $0.0 < $1.0 }) {
+            if seenIds.insert(song.id).inserted {
+                orderedSongs.append(song)
+            }
+        }
+        return orderedSongs
     }
 
     private func curateAndBalance(_ candidates: [(song: Song, weight: Double)], seedSong: Song?, limit: Int) -> [Song] {

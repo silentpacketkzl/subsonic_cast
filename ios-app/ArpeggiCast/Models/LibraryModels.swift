@@ -264,8 +264,63 @@ public enum DynamicVibe: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+public enum AudioMuseMode: String, CaseIterable, Identifiable, Codable {
+    case clapPrompt = "AI Vibe / Text"
+    case similarTracks = "Sonic Similarity"
+    case sonicPath = "Sonic Path"
+    case clusters = "AI Clusters"
+
+    public var id: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .clapPrompt: return "Describe a mood, instrument, or vibe using AudioMuse CLAP text search"
+        case .similarTracks: return "Find sonically matching tracks via AudioMuse embeddings"
+        case .sonicPath: return "Build a smooth sonic bridge between a start song and an end song"
+        case .clusters: return "Load pre-analyzed sonic cluster playlists from AudioMuse-AI"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .clapPrompt: return "text.magnifyingglass"
+        case .similarTracks: return "waveform"
+        case .sonicPath: return "arrow.triangle.swap"
+        case .clusters: return "square.grid.2x2"
+        }
+    }
+}
+
+public struct AudioMuseTrackHit: Identifiable, Hashable {
+    public var id: String { "\(itemId)-\(title)-\(artist)" }
+    public let itemId: String
+    public let title: String
+    public let artist: String
+    public let score: Double?
+
+    public init(itemId: String, title: String, artist: String, score: Double? = nil) {
+        self.itemId = itemId
+        self.title = title
+        self.artist = artist
+        self.score = score
+    }
+}
+
+public struct AudioMuseClusterPlaylist: Identifiable, Hashable {
+    public let id: String
+    public let name: String
+    public let tracks: [AudioMuseTrackHit]
+
+    public init(id: String, name: String, tracks: [AudioMuseTrackHit]) {
+        self.id = id
+        self.name = name
+        self.tracks = tracks
+    }
+}
+
 public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
     case vibeMix = "Mood & Activity"
+    case audioMuseMix = "AudioMuse AI"
     case genreBlend = "Genre Blend"
     case musicBrainzMix = "MusicBrainz Mix"
     case discovery = "Discovery Mix"
@@ -279,6 +334,7 @@ public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
     public var subtitle: String {
         switch self {
         case .vibeMix: return "Dynamic mixes for Workout, Relax, Midnight, Dance, Chill, Travel & custom moods"
+        case .audioMuseMix: return "Self-hosted AudioMuse-AI sonic analysis, CLAP text search & smooth song paths"
         case .genreBlend: return "Balanced mix across your selected music types"
         case .musicBrainzMix: return "Curated using MusicBrainz tags, styles, and recording relations"
         case .discovery: return "Fresh random picks & underplayed tracks"
@@ -292,6 +348,7 @@ public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
     public var iconName: String {
         switch self {
         case .vibeMix: return "flame.fill"
+        case .audioMuseMix: return "waveform.circle.fill"
         case .genreBlend: return "guitars.fill"
         case .musicBrainzMix: return "brain.head.profile"
         case .discovery: return "sparkles"
