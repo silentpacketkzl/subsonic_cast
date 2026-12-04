@@ -72,7 +72,7 @@ public final class AudioPlayerService: ObservableObject {
             try session.setCategory(.playback, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .allowAirPlay])
             try session.setActive(true)
         } catch {
-            print("[AudioPlayerService] Failed to set AVAudioSession category: \(error)")
+            DiagnosticLogger.log(.error, "AVAudioSession failed: \(error.localizedDescription)")
         }
     }
 

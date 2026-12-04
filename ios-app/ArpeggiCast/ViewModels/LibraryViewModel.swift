@@ -16,6 +16,7 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var allSongs: [Song] = []
     @Published public var isLoadingAllSongs: Bool = false
     @Published public var songSortOption: SongSortOption = .titleAZ
+    @Published public var songSortAscending: Bool = true
 
     // Search tab
     @Published public var searchResults: [Song] = []
@@ -244,6 +245,15 @@ public final class LibraryViewModel: ObservableObject {
         }
     }
 
+    public func setSongSort(_ option: SongSortOption) {
+        if songSortOption == option {
+            songSortAscending.toggle()
+        } else {
+            songSortOption = option
+            songSortAscending = option.defaultAscending
+        }
+    }
+
     public func loadAllSongsIfNeeded(force: Bool = false) {
         if !force && !allSongs.isEmpty { return }
         guard !isLoadingAllSongs else { return }
@@ -251,12 +261,12 @@ public final class LibraryViewModel: ObservableObject {
         Task {
             defer { self.isLoadingAllSongs = false }
             do {
-                let songs = try await subsonicService.getAllSongs(limit: 500)
+                let songs = try await subsonicService.getAllSongs()
                 self.allSongs = songs
                 self.ingestStarredFlags(from: songs)
-                DiagnosticLogger.log(.info, "Loaded \(songs.count) songs for Library Songs view")
+                DiagnosticLogger.log(.info, "Loaded all \(songs.count) songs for Library Songs view")
             } catch {
-                DiagnosticLogger.log(.error, "Failed loading songs list: \(error.localizedDescription)")
+                DiagnosticLogger.log(.error, "Failed loading all songs: \(error.localizedDescription)")
                 if self.allSongs.isEmpty {
                     self.allSongs = self.recentSongs
                 }
@@ -277,26 +287,38 @@ public final class LibraryViewModel: ObservableObject {
             }
         }
 
+        let asc = songSortAscending
         switch songSortOption {
         case .titleAZ:
-            return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            return base.sorted {
+                let cmp = $0.title.localizedCaseInsensitiveCompare($1.title)
+                return asc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
         case .artistAZ:
             return base.sorted {
                 let cmp = $0.artist.localizedCaseInsensitiveCompare($1.artist)
                 if cmp == .orderedSame {
-                    return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                    let t = $0.title.localizedCaseInsensitiveCompare($1.title)
+                    return asc ? (t == .orderedAscending) : (t == .orderedDescending)
                 }
-                return cmp == .orderedAscending
+                return asc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
             }
         case .addedNewest:
             return base.sorted {
-                ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
+                let d0 = $0.createdAt ?? .distantPast
+                let d1 = $1.createdAt ?? .distantPast
+                if d0 != d1 {
+                    return asc ? (d0 < d1) : (d0 > d1)
+                }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
         case .releaseNewest:
             return base.sorted {
                 let y0 = $0.year ?? 0
                 let y1 = $1.year ?? 0
-                if y0 != y1 { return y0 > y1 }
+                if y0 != y1 {
+                    return asc ? (y0 < y1) : (y0 > y1)
+                }
                 return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
         case .albumAZ:
@@ -305,9 +327,9 @@ public final class LibraryViewModel: ObservableObject {
                 let a1 = $1.album ?? ""
                 let cmp = a0.localizedCaseInsensitiveCompare(a1)
                 if cmp == .orderedSame {
-                    return ($0.track ?? 0) < ($1.track ?? 0)
+                    return asc ? (($0.track ?? 0) < ($1.track ?? 0)) : (($0.track ?? 0) > ($1.track ?? 0))
                 }
-                return cmp == .orderedAscending
+                return asc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
             }
         }
     }

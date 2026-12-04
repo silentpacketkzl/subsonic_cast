@@ -151,13 +151,20 @@ public enum RepeatMode: String, CaseIterable {
 }
 
 public enum SongSortOption: String, CaseIterable, Identifiable {
-    case titleAZ = "Title (A–Z)"
-    case artistAZ = "Artist (A–Z)"
+    case titleAZ = "Title"
+    case artistAZ = "Artist"
     case addedNewest = "Date Added"
     case releaseNewest = "Release Year"
-    case albumAZ = "Album (A–Z)"
+    case albumAZ = "Album"
 
     public var id: String { rawValue }
+
+    public var defaultAscending: Bool {
+        switch self {
+        case .titleAZ, .artistAZ, .albumAZ: return true
+        case .addedNewest, .releaseNewest: return false
+        }
+    }
 }
 
 public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {

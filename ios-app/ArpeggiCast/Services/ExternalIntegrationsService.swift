@@ -80,6 +80,8 @@ public final class ExternalIntegrationsService: ObservableObject {
     public func fetchLRCLIBLyrics(song: Song) async -> SongLyrics? {
         guard lrclibEnabled else { return nil }
 
+        var plainFallback: SongLyrics? = nil
+
         // 1. Exact match via /api/get
         var getComps = URLComponents(string: "https://lrclib.net/api/get")
         var items = [
@@ -101,12 +103,15 @@ public final class ExternalIntegrationsService: ObservableObject {
                let http = resp as? HTTPURLResponse, http.statusCode == 200,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let parsed = parseLRCLIBRecord(json) {
-                DiagnosticLogger.log(.lyrics, "LRCLIB exact match found for '\(song.title)' (synced=\(parsed.isSynced))")
-                return parsed
+                if parsed.isSynced {
+                    DiagnosticLogger.log(.lyrics, "LRCLIB exact karaoke match found for '\(song.title)'")
+                    return parsed
+                }
+                plainFallback = parsed
             }
         }
 
-        // 2. Fallback search via /api/search
+        // 2. Search via /api/search for synced karaoke lyrics
         var searchComps = URLComponents(string: "https://lrclib.net/api/search")
         searchComps?.queryItems = [
             URLQueryItem(name: "track_name", value: song.title),
@@ -118,18 +123,23 @@ public final class ExternalIntegrationsService: ObservableObject {
             if let (data, resp) = try? await session.data(for: req),
                let http = resp as? HTTPURLResponse, http.statusCode == 200,
                let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                // Prefer synced result
                 if let syncedDict = arr.first(where: { ($0["syncedLyrics"] as? String)?.isEmpty == false }),
                    let parsed = parseLRCLIBRecord(syncedDict) {
-                    DiagnosticLogger.log(.lyrics, "LRCLIB search synced match for '\(song.title)'")
+                    DiagnosticLogger.log(.lyrics, "LRCLIB search karaoke match for '\(song.title)'")
                     return parsed
                 }
-                if let plainDict = arr.first(where: { ($0["plainLyrics"] as? String)?.isEmpty == false }),
+                if plainFallback == nil,
+                   let plainDict = arr.first(where: { ($0["plainLyrics"] as? String)?.isEmpty == false }),
                    let parsed = parseLRCLIBRecord(plainDict) {
                     DiagnosticLogger.log(.lyrics, "LRCLIB search plain match for '\(song.title)'")
                     return parsed
                 }
             }
+        }
+
+        if let plainFallback = plainFallback {
+            DiagnosticLogger.log(.lyrics, "LRCLIB plain match for '\(song.title)'")
+            return plainFallback
         }
 
         DiagnosticLogger.log(.lyrics, "LRCLIB found no lyrics for '\(song.title)' by \(song.artist)")

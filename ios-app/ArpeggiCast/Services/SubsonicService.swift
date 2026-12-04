@@ -129,7 +129,15 @@ public final class SubsonicService: ObservableObject {
             throw SubsonicError.invalidURL
         }
 
-        let (data, response) = try await session.data(from: url)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(from: url)
+        } catch {
+            DiagnosticLogger.log(.error, "Subsonic \(endpoint) network error: \(error.localizedDescription)")
+            throw error
+        }
+
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
             DiagnosticLogger.log(.error, "Subsonic \(endpoint) HTTP \(httpResponse.statusCode)")
             throw SubsonicError.httpError(httpResponse.statusCode)
@@ -353,13 +361,14 @@ public final class SubsonicService: ObservableObject {
         return mbid
     }
 
-    public func getAllSongs(limit: Int = 500) async throws -> [Song] {
+    public func getAllSongs(maxLimit: Int = 50000) async throws -> [Song] {
         guard isConfigured else { return fallbackSongs }
         var collected: [Song] = []
-        let pageSize = min(250, limit)
+        var seenIds = Set<String>()
+        let pageSize = 500
         var offset = 0
 
-        while collected.count < limit {
+        while collected.count < maxLimit {
             let sub = try await requestSubsonic(
                 endpoint: "search3",
                 queryPairs: [
@@ -373,17 +382,26 @@ public final class SubsonicService: ObservableObject {
             guard let result = sub["searchResult3"] as? [String: Any] else { break }
             let page = extractDictArray(result["song"]).map { mapSong($0) }
             if page.isEmpty { break }
-            collected.append(contentsOf: page)
-            if page.count < pageSize { break }
+
+            var addedAny = false
+            for s in page where !seenIds.contains(s.id) {
+                seenIds.insert(s.id)
+                collected.append(s)
+                addedAny = true
+            }
+            if page.count < pageSize || !addedAny { break }
             offset += page.count
         }
 
         if collected.isEmpty {
             // Fallback for servers that don't match empty search3 query
-            let albums = try await getAlbumList(type: "newest", size: 30)
-            for alb in albums.prefix(12) {
+            let albums = try await getAlbumList(type: "alphabeticalByName", size: 500)
+            for alb in albums {
                 if let songs = try? await getAlbumSongs(albumId: alb.id) {
-                    collected.append(contentsOf: songs)
+                    for s in songs where !seenIds.contains(s.id) {
+                        seenIds.insert(s.id)
+                        collected.append(s)
+                    }
                 }
             }
         }
@@ -581,11 +599,12 @@ public final class SubsonicService: ObservableObject {
             return demoLyrics(for: song)
         }
 
+        var plainFallback: SongLyrics? = nil
+
         // 1. Try OpenSubsonic getLyricsBySongId
         if let sub = try? await requestSubsonic(endpoint: "getLyricsBySongId", queryPairs: [("id", song.id)]),
            let lyricsList = sub["lyricsList"] as? [String: Any] {
             let layers = extractDictArray(lyricsList["structuredLyrics"])
-            // Prefer synced main layer
             let preferred = layers.first(where: {
                 ($0["synced"] as? Bool ?? false) && (($0["kind"] as? String) ?? "main") == "main"
             }) ?? layers.first(where: {
@@ -626,41 +645,52 @@ public final class SubsonicService: ObservableObject {
                     if !hasTimestamps, let lrcParsed = parseLRC(plainText), lrcParsed.isSynced {
                         return lrcParsed
                     }
-                    return SongLyrics(
+                    let structured = SongLyrics(
                         isSynced: hasTimestamps,
                         lines: parsedLines,
                         plainText: plainText,
                         lang: lang,
                         source: "structured"
                     )
+                    if structured.isSynced {
+                        return structured
+                    }
+                    plainFallback = structured
                 }
             }
         }
 
         // 2. Fallback to legacy Subsonic getLyrics
-        if let sub = try? await requestSubsonic(
+        if plainFallback == nil,
+           let sub = try? await requestSubsonic(
             endpoint: "getLyrics",
             queryPairs: [("artist", song.artist), ("title", song.title)]
-        ),
+           ),
            let lyricsObj = sub["lyrics"] as? [String: Any],
            let value = lyricsObj["value"] as? String,
            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if let lrc = parseLRC(value) {
+            if let lrc = parseLRC(value), lrc.isSynced {
                 return lrc
             }
             let lines = value
                 .components(separatedBy: .newlines)
                 .enumerated()
                 .map { LyricLine(id: $0.offset, startTime: 0, text: $0.element) }
-            return SongLyrics(isSynced: false, lines: lines, plainText: value, source: "plain")
+            plainFallback = SongLyrics(isSynced: false, lines: lines, plainText: value, source: "plain")
         }
 
-        // 3. Fallback to LRCLIB auto-lyrics
+        // 3. Always query LRCLIB if we don't have synced lyrics yet — override plain lyrics with LRCLIB karaoke lyrics!
         if let lrclib = await ExternalIntegrationsService.shared.fetchLRCLIBLyrics(song: song) {
-            return lrclib
+            if lrclib.isSynced {
+                if plainFallback != nil {
+                    DiagnosticLogger.log(.lyrics, "Overrode plain Navidrome lyrics with LRCLIB synced karaoke lyrics for '\(song.title)'")
+                }
+                return lrclib
+            }
+            return plainFallback ?? lrclib
         }
 
-        return nil
+        return plainFallback
     }
 
     public func parseLRC(_ raw: String) -> SongLyrics? {

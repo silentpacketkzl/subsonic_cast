@@ -131,19 +131,25 @@ public final class JukeboxService: ObservableObject {
         guard subsonic.isConfigured else {
             isAvailable = false
             lastError = "Configure Navidrome server first."
+            DiagnosticLogger.log(.jukebox, "Jukebox refresh skipped: Navidrome server not configured")
             return
         }
         let epochAtStart = mutationEpoch
         isSyncing = true
+        DiagnosticLogger.log(.jukebox, "Refreshing Navidrome Jukebox state...")
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             defer { self.isSyncing = false }
             do {
                 let state = try await self.subsonic.jukeboxGet()
                 guard epochAtStart == self.mutationEpoch else { return }
+                let wasAvailable = self.isAvailable
                 self.isAvailable = true
                 self.lastError = nil
                 self.applyFullState(state)
+                if !wasAvailable {
+                    DiagnosticLogger.log(.jukebox, "Connected to Navidrome Jukebox (\(state.entries?.count ?? 0) queued, playing=\(state.playing))")
+                }
             } catch {
                 self.handleError(error)
             }
@@ -206,20 +212,26 @@ public final class JukeboxService: ObservableObject {
     }
 
     private func handleError(_ error: Error) {
+        let message: String
         if let subErr = error as? SubsonicError {
             switch subErr {
-            case .apiError(let code, let message):
+            case .apiError(let code, let apiMsg):
                 if code == 50 {
                     self.isAvailable = false
-                    self.lastError = "User lacks Jukebox permission in Navidrome."
+                    message = "User lacks Jukebox permission in Navidrome (error 50)."
                 } else {
-                    self.lastError = "Jukebox error (\(code)): \(message)"
+                    message = "Jukebox error (\(code)): \(apiMsg)"
                 }
             default:
-                self.lastError = subErr.localizedDescription
+                message = subErr.localizedDescription
             }
         } else {
-            self.lastError = error.localizedDescription
+            message = "Cannot communicate with Navidrome Jukebox: \(error.localizedDescription)"
+        }
+        let changed = (self.lastError != message)
+        self.lastError = message
+        if changed {
+            DiagnosticLogger.log(.error, "Jukebox communication failed: \(message)")
         }
     }
 
@@ -235,6 +247,7 @@ public final class JukeboxService: ObservableObject {
         self.position = Double(max(0, offsetSeconds))
         self.isPlaying = autoStart
 
+        DiagnosticLogger.log(.jukebox, "Jukebox playQueue: \(songs.count) tracks, startIndex=\(safeIndex), offset=\(offsetSeconds)s, autoStart=\(autoStart)")
         let ids = songs.map { $0.id }
         enqueueMutation { [subsonic] in
             _ = try await subsonic.jukeboxSet(songIds: ids)
@@ -335,6 +348,7 @@ public final class JukeboxService: ObservableObject {
     public func addSongs(_ songs: [Song]) {
         guard !songs.isEmpty else { return }
         queue.append(contentsOf: songs)
+        DiagnosticLogger.log(.jukebox, "Jukebox playQueue: \(songs.count) tracks, startIndex=\(safeIndex), offset=\(offsetSeconds)s, autoStart=\(autoStart)")
         let ids = songs.map { $0.id }
         enqueueMutation { [subsonic] in
             try await subsonic.jukeboxAdd(songIds: ids)

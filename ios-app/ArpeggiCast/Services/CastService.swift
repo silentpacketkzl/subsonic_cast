@@ -53,7 +53,7 @@ public final class CastService: ObservableObject {
         pingTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.webSocketTask?.sendPing { error in
                 if let error = error {
-                    print("[CastService] WebSocket Ping failed: \(error)")
+                    DiagnosticLogger.log(.error, "Cast WebSocket ping failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -75,7 +75,7 @@ public final class CastService: ObservableObject {
 
         webSocketTask?.send(.string(string)) { error in
             if let error = error {
-                print("[CastService] Send error: \(error)")
+                DiagnosticLogger.log(.error, "Cast WebSocket send error: \(error.localizedDescription)")
             }
         }
     }
@@ -97,7 +97,7 @@ public final class CastService: ObservableObject {
                 }
                 self.listenForMessages() // Continue listening
             case .failure(let error):
-                print("[CastService] Receive failure: \(error)")
+                DiagnosticLogger.log(.error, "Cast WebSocket receive failure: \(error.localizedDescription)")
                 DispatchQueue.main.async {
                     self.isConnected = false
                 }

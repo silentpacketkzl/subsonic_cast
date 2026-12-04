@@ -304,12 +304,12 @@ public struct SongsListView: View {
                     Menu {
                         ForEach(SongSortOption.allCases) { option in
                             Button(action: {
-                                libraryVM.songSortOption = option
+                                libraryVM.setSongSort(option)
                             }) {
                                 HStack {
                                     Text(option.rawValue)
                                     if libraryVM.songSortOption == option {
-                                        Image(systemName: "checkmark")
+                                        Image(systemName: libraryVM.songSortAscending ? "arrow.up" : "arrow.down")
                                     }
                                 }
                             }
@@ -321,11 +321,22 @@ public struct SongsListView: View {
                                 .lineLimit(1)
                         }
                         .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 10)
                         .background(Color.white.opacity(0.1))
                         .foregroundColor(.primary)
                         .cornerRadius(11)
+                    }
+
+                    Button(action: {
+                        libraryVM.songSortAscending.toggle()
+                    }) {
+                        Image(systemName: libraryVM.songSortAscending ? "arrow.up" : "arrow.down")
+                            .font(.caption.weight(.bold))
+                            .padding(10)
+                            .background(Color.white.opacity(0.1))
+                            .foregroundColor(.pink)
+                            .cornerRadius(11)
                     }
                 }
                 .padding(.horizontal)
@@ -434,6 +445,9 @@ public struct OfflineDownloadsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Offline Music")
+        .safeAreaInset(edge: .bottom) {
+            Color.clear.frame(height: playerVM.displayedSong != nil ? 76 : 10)
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 if !cacheService.downloadedTracks.isEmpty {
@@ -471,6 +485,9 @@ public struct PlaylistsListView: View {
         }
         .listStyle(.plain)
         .navigationTitle("Playlists")
+        .safeAreaInset(edge: .bottom) {
+            Color.clear.frame(height: 76)
+        }
         .refreshable {
             await libraryVM.refreshPlaylists()
         }
@@ -508,6 +525,9 @@ public struct ArtistsListView: View {
         .listStyle(.plain)
         .navigationTitle("Artists")
         .searchable(text: $filterText, prompt: "Filter artists")
+        .safeAreaInset(edge: .bottom) {
+            Color.clear.frame(height: 76)
+        }
     }
 }
 
@@ -570,6 +590,9 @@ public struct GenresListView: View {
         }
         .listStyle(.plain)
         .navigationTitle("Music Types")
+        .safeAreaInset(edge: .bottom) {
+            Color.clear.frame(height: 76)
+        }
     }
 }
 

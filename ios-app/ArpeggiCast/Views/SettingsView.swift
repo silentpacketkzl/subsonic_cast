@@ -29,6 +29,17 @@ public struct SettingsView: View {
                 diagnosticsAndCastSectionGroup
             }
             .navigationTitle("Settings")
+            .safeAreaInset(edge: .bottom) {
+                Color.clear.frame(height: playerVM.displayedSong != nil ? 80 : 12)
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    NavigationLink(destination: DiagnosticLogView()) {
+                        Image(systemName: "ladybug.fill")
+                            .foregroundColor(.pink)
+                    }
+                }
+            }
             .onAppear {
                 self.serverUrl = libraryVM.subsonicService.serverUrl
                 self.username = libraryVM.subsonicService.username

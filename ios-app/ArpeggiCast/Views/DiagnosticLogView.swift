@@ -77,6 +77,9 @@ public struct DiagnosticLogView: View {
                     .padding(.vertical, 2)
                 }
                 .listStyle(.plain)
+                .safeAreaInset(edge: .bottom) {
+                    Color.clear.frame(height: 80)
+                }
             }
         }
         .navigationTitle("Diagnostic Logs")
