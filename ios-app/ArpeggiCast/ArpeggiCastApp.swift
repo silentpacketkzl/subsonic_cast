@@ -1,5 +1,6 @@
 import SwiftUI
 
+@MainActor
 @main
 struct ArpeggiCastApp: App {
     @StateObject private var libraryVM: LibraryViewModel

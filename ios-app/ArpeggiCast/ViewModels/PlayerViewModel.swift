@@ -273,12 +273,12 @@ public final class PlayerViewModel: ObservableObject {
         activeStreamQualityLabel = quality.shortLabel
 
         if let cachedUrl = OfflineCacheService.shared.localFileURL(for: song.id) {
-            isPlayingOfflineCache = true
+            isPlayingFromOfflineCache = true
             localPlayer.loadAndPlay(song: song, overrideUrl: cachedUrl, startTime: startTime)
             return
         }
 
-        isPlayingOfflineCache = false
+        isPlayingFromOfflineCache = false
         let streamUrl = resolvedStreamURL(for: song)
         localPlayer.loadAndPlay(song: song, overrideUrl: streamUrl, startTime: startTime)
 

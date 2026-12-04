@@ -34,37 +34,41 @@ public struct LibraryView: View {
     private var libraryMenuView: some View {
         VStack(alignment: .leading, spacing: 22) {
             VStack(spacing: 0) {
-                NavigationLink(destination: PlaylistsListView()) {
-                    libraryMenuRow(icon: "music.note.list", title: "Playlists", count: libraryVM.playlists.count)
-                }
-                Divider().padding(.leading, 52)
+                Group {
+                    NavigationLink(destination: PlaylistsListView()) {
+                        libraryMenuRow(icon: "music.note.list", title: "Playlists", count: libraryVM.playlists.count)
+                    }
+                    Divider().padding(.leading, 52)
 
-                NavigationLink(destination: ArtistsListView()) {
-                    libraryMenuRow(icon: "music.mic", title: "Artists", count: libraryVM.artists.count)
-                }
-                Divider().padding(.leading, 52)
+                    NavigationLink(destination: ArtistsListView()) {
+                        libraryMenuRow(icon: "music.mic", title: "Artists", count: libraryVM.artists.count)
+                    }
+                    Divider().padding(.leading, 52)
 
-                NavigationLink(destination: AlbumsGridView(title: "Albums", albums: libraryVM.albums)) {
-                    libraryMenuRow(icon: "square.stack", title: "Albums", count: libraryVM.albums.count)
+                    NavigationLink(destination: AlbumsGridView(title: "Albums", albums: libraryVM.albums)) {
+                        libraryMenuRow(icon: "square.stack", title: "Albums", count: libraryVM.albums.count)
+                    }
+                    Divider().padding(.leading, 52)
                 }
-                Divider().padding(.leading, 52)
 
-                NavigationLink(destination: GenresListView()) {
-                    libraryMenuRow(icon: "guitars", title: "Music Types & Genres", count: libraryVM.genres.count)
-                }
-                Divider().padding(.leading, 52)
+                Group {
+                    NavigationLink(destination: GenresListView()) {
+                        libraryMenuRow(icon: "guitars", title: "Music Types & Genres", count: libraryVM.genres.count)
+                    }
+                    Divider().padding(.leading, 52)
 
-                NavigationLink(destination: FavoritesView()) {
-                    libraryMenuRow(icon: "heart.fill", title: "Favorites", count: libraryVM.starredSongs.count)
-                }
-                Divider().padding(.leading, 52)
+                    NavigationLink(destination: FavoritesView()) {
+                        libraryMenuRow(icon: "heart.fill", title: "Favorites", count: libraryVM.starredSongs.count)
+                    }
+                    Divider().padding(.leading, 52)
 
-                NavigationLink(destination: OfflineDownloadsView()) {
-                    libraryMenuRow(
-                        icon: "arrow.down.circle.fill",
-                        title: "Downloaded & Cached",
-                        count: cacheService.records.count
-                    )
+                    NavigationLink(destination: OfflineDownloadsView()) {
+                        libraryMenuRow(
+                            icon: "arrow.down.circle.fill",
+                            title: "Downloaded & Cached",
+                            count: cacheService.records.count
+                        )
+                    }
                 }
             }
             .background(Color.white.opacity(0.05))
@@ -104,6 +108,18 @@ public struct LibraryView: View {
         .padding(.bottom, 90)
     }
 
+    private var showSearchArtists: Bool {
+        (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .artist) && !libraryVM.librarySearchArtists.isEmpty
+    }
+
+    private var showSearchAlbums: Bool {
+        (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .album) && !libraryVM.librarySearchAlbums.isEmpty
+    }
+
+    private var showSearchSongs: Bool {
+        (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .song) && !libraryVM.librarySearchSongs.isEmpty
+    }
+
     private var librarySearchResultsView: some View {
         VStack(alignment: .leading, spacing: 18) {
             Picker("Scope", selection: $libraryVM.librarySearchScope) {
@@ -118,99 +134,93 @@ public struct LibraryView: View {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(.top, 24)
+            } else if !showSearchArtists && !showSearchAlbums && !showSearchSongs {
+                VStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 38))
+                        .foregroundColor(.secondary)
+                    Text("No \(libraryVM.librarySearchScope == .all ? "results" : libraryVM.librarySearchScope.rawValue.lowercased()) for \"\(libraryVM.librarySearchQuery)\"")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 50)
             } else {
-                let showArtists = (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .artist) && !libraryVM.librarySearchArtists.isEmpty
-                let showAlbums = (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .album) && !libraryVM.librarySearchAlbums.isEmpty
-                let showSongs = (libraryVM.librarySearchScope == .all || libraryVM.librarySearchScope == .song) && !libraryVM.librarySearchSongs.isEmpty
+                if showSearchArtists {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Artists")
+                            .font(.headline)
+                            .padding(.horizontal)
 
-                if !showArtists && !showAlbums && !showSongs {
-                    VStack(spacing: 10) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 38))
-                            .foregroundColor(.secondary)
-                        Text("No \(libraryVM.librarySearchScope == .all ? "results" : libraryVM.librarySearchScope.rawValue.lowercased()) for \"\(libraryVM.librarySearchQuery)\"")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 50)
-                } else {
-                    if showArtists {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Artists")
-                                .font(.headline)
-                                .padding(.horizontal)
-
-                            ForEach(libraryVM.librarySearchArtists) { artist in
-                                NavigationLink(destination: ArtistDetailView(artist: artist)) {
-                                    HStack(spacing: 12) {
-                                        ArtworkImage(urlString: artist.coverArt, cornerRadius: 24, fallbackIcon: "music.mic")
-                                            .frame(width: 48, height: 48)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(artist.name)
-                                                .font(.headline)
-                                                .foregroundColor(.primary)
-                                            if let count = artist.albumCount {
-                                                Text("\(count) albums")
-                                                    .font(.caption)
-                                                    .foregroundColor(.secondary)
-                                            }
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .padding(.horizontal)
-                                    .padding(.vertical, 6)
-                                }
-                            }
-                        }
-                    }
-
-                    if showAlbums {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Albums")
-                                .font(.headline)
-                                .padding(.horizontal)
-
-                            LazyVGrid(columns: columns, spacing: 14) {
-                                ForEach(libraryVM.librarySearchAlbums) { album in
-                                    NavigationLink(destination: AlbumDetailView(album: album)) {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            ArtworkImage(urlString: album.coverArt, cornerRadius: 12)
-                                                .aspectRatio(1, contentMode: .fit)
-                                            Text(album.title)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundColor(.primary)
-                                                .lineLimit(1)
-                                            Text(album.artist)
+                        ForEach(libraryVM.librarySearchArtists) { artist in
+                            NavigationLink(destination: ArtistDetailView(artist: artist)) {
+                                HStack(spacing: 12) {
+                                    ArtworkImage(urlString: artist.coverArt, cornerRadius: 24, fallbackIcon: "music.mic")
+                                        .frame(width: 48, height: 48)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(artist.name)
+                                            .font(.headline)
+                                            .foregroundColor(.primary)
+                                        if let count = artist.albumCount {
+                                            Text("\(count) albums")
                                                 .font(.caption)
                                                 .foregroundColor(.secondary)
-                                                .lineLimit(1)
                                         }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                .padding(.horizontal)
+                                .padding(.vertical, 6)
+                            }
+                        }
+                    }
+                }
+
+                if showSearchAlbums {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Albums")
+                            .font(.headline)
+                            .padding(.horizontal)
+
+                        LazyVGrid(columns: columns, spacing: 14) {
+                            ForEach(libraryVM.librarySearchAlbums) { album in
+                                NavigationLink(destination: AlbumDetailView(album: album)) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ArtworkImage(urlString: album.coverArt, cornerRadius: 12)
+                                            .aspectRatio(1, contentMode: .fit)
+                                        Text(album.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Text(album.artist)
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
                                     }
                                 }
                             }
-                            .padding(.horizontal)
                         }
+                        .padding(.horizontal)
                     }
+                }
 
-                    if showSongs {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Songs")
-                                .font(.headline)
-                                .padding(.horizontal)
+                if showSearchSongs {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Songs")
+                            .font(.headline)
+                            .padding(.horizontal)
 
-                            LazyVStack(spacing: 2) {
-                                ForEach(Array(libraryVM.librarySearchSongs.enumerated()), id: \.element.id) { idx, song in
-                                    SongRowView(song: song, onTap: {
-                                        playerVM.playTrack(song, queue: libraryVM.librarySearchSongs, index: idx)
-                                    })
-                                }
+                        LazyVStack(spacing: 2) {
+                            ForEach(Array(libraryVM.librarySearchSongs.enumerated()), id: \.element.id) { idx, song in
+                                SongRowView(song: song, onTap: {
+                                    playerVM.playTrack(song, queue: libraryVM.librarySearchSongs, index: idx)
+                                })
                             }
-                            .padding(.horizontal, 6)
                         }
+                        .padding(.horizontal, 6)
                     }
                 }
             }
@@ -248,6 +258,14 @@ public struct OfflineDownloadsView: View {
     @EnvironmentObject var cacheService: OfflineCacheService
     @EnvironmentObject var playerVM: PlayerViewModel
 
+    private var downloaded: [CachedTrackRecord] {
+        cacheService.downloadedTracks
+    }
+
+    private var autoCached: [CachedTrackRecord] {
+        cacheService.autoCachedTracks
+    }
+
     public var body: some View {
         List {
             Section {
@@ -265,7 +283,6 @@ public struct OfflineDownloadsView: View {
                 }
             }
 
-            let downloaded = cacheService.downloadedTracks
             Section(header: Text("Downloaded (\(downloaded.count))")) {
                 if downloaded.isEmpty {
                     Text("Use Download Offline on any song, album, or playlist.")
@@ -273,12 +290,10 @@ public struct OfflineDownloadsView: View {
                         .foregroundColor(.secondary)
                 } else {
                     ForEach(Array(downloaded.enumerated()), id: \.element.id) { idx, rec in
-                        HStack {
-                            SongRowView(song: rec.song, onTap: {
-                                let queue = downloaded.map { $0.song }
-                                playerVM.playTrack(rec.song, queue: queue, index: idx)
-                            })
-                        }
+                        SongRowView(song: rec.song, onTap: {
+                            let queue = downloaded.map { $0.song }
+                            playerVM.playTrack(rec.song, queue: queue, index: idx)
+                        })
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 cacheService.removeTrack(songId: rec.song.id)
@@ -290,7 +305,6 @@ public struct OfflineDownloadsView: View {
                 }
             }
 
-            let autoCached = cacheService.autoCachedTracks
             Section(header: Text("Auto-Cached Recent (\(autoCached.count))")) {
                 if autoCached.isEmpty {
                     Text("Recently played tracks are automatically cached here for offline playback.")
