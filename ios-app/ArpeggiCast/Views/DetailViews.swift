@@ -147,6 +147,8 @@ public struct ArtistDetailView: View {
     @State private var albums: [Album] = []
     @State private var isLoading: Bool = true
     @State private var fanartAssets: FanartArtistAssets?
+    @State private var biography: String?
+    @State private var similarArtists: [Artist] = []
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
@@ -228,6 +230,45 @@ public struct ArtistDetailView: View {
                         }
                     }
                     .padding(.horizontal)
+
+                    if let bio = biography, !bio.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("About")
+                                .font(.title3.bold())
+                            Text(bio)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineSpacing(4)
+                        }
+                        .padding(.horizontal)
+                    }
+
+                    if !similarArtists.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Similar Artists")
+                                .font(.title3.bold())
+                                .padding(.horizontal)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    ForEach(similarArtists) { sim in
+                                        NavigationLink(destination: ArtistDetailView(artist: sim)) {
+                                            VStack(spacing: 6) {
+                                                ArtworkImage(urlString: sim.coverArt, cornerRadius: 36, fallbackIcon: "music.mic")
+                                                    .frame(width: 72, height: 72)
+                                                Text(sim.name)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundColor(.primary)
+                                                    .lineLimit(1)
+                                                    .frame(width: 78)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal)
+                            }
+                        }
+                    }
                 }
             }
             .padding(.bottom, 100)
@@ -240,10 +281,12 @@ public struct ArtistDetailView: View {
                 self.albums = result.albums
             }
             isLoading = false
-            let mbid = await libraryVM.subsonicService.getArtistMusicBrainzId(artistId: artist.id)
+            let info = await libraryVM.subsonicService.getArtistInfo(artistId: artist.id)
+            self.biography = info.biography
+            self.similarArtists = info.similarArtists
             self.fanartAssets = await ExternalIntegrationsService.shared.fetchFanartArtistAssets(
                 artistName: artist.name,
-                preferredMBID: mbid
+                preferredMBID: info.musicBrainzId
             )
         }
     }

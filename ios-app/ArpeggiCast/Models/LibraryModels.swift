@@ -167,7 +167,105 @@ public enum SongSortOption: String, CaseIterable, Identifiable {
     }
 }
 
+public enum DynamicVibe: String, CaseIterable, Identifiable, Codable {
+    case workout = "Workout"
+    case relax = "Relax"
+    case midnight = "Midnight"
+    case dance = "Dance"
+    case chill = "Chill"
+    case travel = "Travel"
+    case focus = "Focus"
+    case party = "Party"
+
+    public var id: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .workout: return "High-energy beats & driving rhythms"
+        case .relax: return "Calm, acoustic & soothing melodies"
+        case .midnight: return "Late-night atmospheric & moody vibes"
+        case .dance: return "Groovy rhythms, disco & electronic"
+        case .chill: return "Laid-back lo-fi, R&B & easy grooves"
+        case .travel: return "Feel-good road trip & journey anthems"
+        case .focus: return "Instrumental, ambient & steady flow"
+        case .party: return "Upbeat hits & crowd-pleasers"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .workout: return "figure.run"
+        case .relax: return "leaf.fill"
+        case .midnight: return "moon.stars.fill"
+        case .dance: return "figure.dance"
+        case .chill: return "headphones"
+        case .travel: return "car.fill"
+        case .focus: return "brain.head.profile"
+        case .party: return "sparkles"
+        }
+    }
+
+    public var accentHex: [String] {
+        switch self {
+        case .workout: return ["#FF3B30", "#FF9500"]
+        case .relax: return ["#30D158", "#0A84FF"]
+        case .midnight: return ["#1E1B4B", "#7E22CE"]
+        case .dance: return ["#FF2D55", "#AF52DE"]
+        case .chill: return ["#32ADE6", "#5856D6"]
+        case .travel: return ["#FF9F0A", "#30D158"]
+        case .focus: return ["#00C7BE", "#0A84FF"]
+        case .party: return ["#FF375F", "#FFD60A"]
+        }
+    }
+
+    public var genreKeywords: [String] {
+        switch self {
+        case .workout:
+            return ["rock", "hip-hop", "hip hop", "rap", "electronic", "edm", "dance", "pop", "metal", "punk", "trap", "house", "drum", "power", "workout", "techno"]
+        case .relax:
+            return ["ambient", "acoustic", "folk", "chill", "jazz", "classical", "piano", "easy", "bossa", "soul", "soft", "ballad", "new age", "singer"]
+        case .midnight:
+            return ["synthwave", "dream pop", "r&b", "soul", "jazz", "trip-hop", "lo-fi", "lofi", "downtempo", "ambient", "indie", "shoegaze", "blues", "dark", "night"]
+        case .dance:
+            return ["dance", "disco", "house", "edm", "electronic", "techno", "funk", "pop", "club", "synth-pop", "synthpop", "k-pop", "euro", "trance"]
+        case .chill:
+            return ["lo-fi", "lofi", "chill", "indie", "r&b", "soul", "jazz", "reggae", "downtempo", "acoustic", "neo-soul", "bedroom"]
+        case .travel:
+            return ["indie", "rock", "pop", "synthwave", "classic rock", "alternative", "country", "folk", "britpop", "electronic", "road", "aor"]
+        case .focus:
+            return ["instrumental", "classical", "piano", "soundtrack", "ambient", "post-rock", "lo-fi", "lofi", "jazz", "minimal", "score"]
+        case .party:
+            return ["pop", "dance", "hip-hop", "hip hop", "rap", "latin", "reggaeton", "funk", "disco", "edm", "r&b", "rock", "party"]
+        }
+    }
+
+    public var musicBrainzTags: [String] {
+        switch self {
+        case .workout: return ["energetic", "upbeat", "electronic", "hard rock"]
+        case .relax: return ["calm", "acoustic", "ambient", "chillout"]
+        case .midnight: return ["atmospheric", "nocturnal", "synthwave", "downtempo"]
+        case .dance: return ["dance", "electronic", "house", "disco"]
+        case .chill: return ["chill", "lo-fi", "soul", "indie"]
+        case .travel: return ["indie rock", "synthpop", "alternative", "classic rock"]
+        case .focus: return ["instrumental", "ambient", "classical", "post-rock"]
+        case .party: return ["dance-pop", "hip hop", "funk", "party"]
+        }
+    }
+
+    public var excludedGenreKeywords: [String] {
+        switch self {
+        case .relax, .focus, .chill:
+            return ["metal", "death", "grind", "hardcore", "punk", "thrash"]
+        case .workout, .party, .dance:
+            return ["meditation", "sleep", "lullaby", "spoken"]
+        default:
+            return []
+        }
+    }
+}
+
 public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
+    case vibeMix = "Mood & Activity"
     case genreBlend = "Genre Blend"
     case musicBrainzMix = "MusicBrainz Mix"
     case discovery = "Discovery Mix"
@@ -180,6 +278,7 @@ public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
 
     public var subtitle: String {
         switch self {
+        case .vibeMix: return "Dynamic mixes for Workout, Relax, Midnight, Dance, Chill, Travel & custom moods"
         case .genreBlend: return "Balanced mix across your selected music types"
         case .musicBrainzMix: return "Curated using MusicBrainz tags, styles, and recording relations"
         case .discovery: return "Fresh random picks & underplayed tracks"
@@ -192,6 +291,7 @@ public enum AutoPlaylistStrategy: String, CaseIterable, Identifiable, Codable {
 
     public var iconName: String {
         switch self {
+        case .vibeMix: return "flame.fill"
         case .genreBlend: return "guitars.fill"
         case .musicBrainzMix: return "brain.head.profile"
         case .discovery: return "sparkles"
@@ -208,6 +308,7 @@ public struct SmartMixPreset: Identifiable, Hashable {
     public let title: String
     public let subtitle: String
     public let strategy: AutoPlaylistStrategy
+    public let vibe: DynamicVibe?
     public let genres: [String]
     public let fromYear: Int?
     public let toYear: Int?
@@ -219,6 +320,7 @@ public struct SmartMixPreset: Identifiable, Hashable {
         title: String,
         subtitle: String,
         strategy: AutoPlaylistStrategy,
+        vibe: DynamicVibe? = nil,
         genres: [String] = [],
         fromYear: Int? = nil,
         toYear: Int? = nil,
@@ -229,10 +331,11 @@ public struct SmartMixPreset: Identifiable, Hashable {
         self.title = title
         self.subtitle = subtitle
         self.strategy = strategy
+        self.vibe = vibe
         self.genres = genres
         self.fromYear = fromYear
         self.toYear = toYear
-        self.iconName = iconName ?? strategy.iconName
+        self.iconName = iconName ?? vibe?.iconName ?? strategy.iconName
         self.accentHex = accentHex
     }
 }

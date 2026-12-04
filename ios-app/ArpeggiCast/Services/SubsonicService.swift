@@ -350,15 +350,23 @@ public final class SubsonicService: ObservableObject {
         return (artist, albums)
     }
 
-    public func getArtistMusicBrainzId(artistId: String) async -> String? {
-        guard isConfigured else { return nil }
+    public func getArtistInfo(artistId: String) async -> (biography: String?, musicBrainzId: String?, similarArtists: [Artist]) {
+        guard isConfigured else { return (nil, nil, []) }
         guard let sub = try? await requestSubsonic(endpoint: "getArtistInfo2", queryPairs: [("id", artistId)]),
-              let info = sub["artistInfo2"] as? [String: Any],
-              let mbid = info["musicBrainzId"] as? String,
-              !mbid.isEmpty else {
-            return nil
+              let info = sub["artistInfo2"] as? [String: Any] else {
+            return (nil, nil, [])
         }
-        return mbid
+        let rawBio = (info["biography"] as? String)?
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let bio = (rawBio?.isEmpty == false) ? rawBio : nil
+        let mbid = (info["musicBrainzId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let similar = extractDictArray(info["similarArtist"]).map { mapArtist($0) }
+        return (bio, mbid, similar)
+    }
+
+    public func getArtistMusicBrainzId(artistId: String) async -> String? {
+        return await getArtistInfo(artistId: artistId).musicBrainzId
     }
 
     public func getAllSongs(maxLimit: Int = 50000) async throws -> [Song] {

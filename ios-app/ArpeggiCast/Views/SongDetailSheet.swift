@@ -69,7 +69,7 @@ public struct SongDetailSheet: View {
 
                     Button(action: {
                         dismiss()
-                        playerVM.navigateToLibrarySearch(query: song.artist, scope: .artist)
+                        playerVM.navigateToArtist(for: song)
                     }) {
                         Text(song.artist)
                             .font(.subheadline.weight(.medium))
@@ -80,7 +80,7 @@ public struct SongDetailSheet: View {
                     if let album = song.album, !album.isEmpty {
                         Button(action: {
                             dismiss()
-                            playerVM.navigateToLibrarySearch(query: album, scope: .album)
+                            playerVM.navigateToAlbum(for: song)
                         }) {
                             Text(album)
                                 .font(.caption)

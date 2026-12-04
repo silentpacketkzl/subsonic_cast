@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftUI
 
 public enum PlaybackOutputMode: String, Equatable {
     case local
@@ -646,6 +647,80 @@ public final class PlayerViewModel: ObservableObject {
         isNowPlayingSheetPresented = false
         selectedTab = 1
         libraryVM.openLibrarySearch(query: query, scope: scope)
+    }
+
+    public func navigateToArtist(for song: Song) {
+        isNowPlayingSheetPresented = false
+        selectedTab = 1
+        libraryVM.librarySearchQuery = ""
+
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+
+            var targetArtist: Artist? = nil
+            if let artistId = song.artistId, !artistId.isEmpty {
+                targetArtist = self.libraryVM.artists.first(where: { $0.id == artistId })
+                    ?? Artist(id: artistId, name: song.artist, coverArt: song.coverArt)
+            } else if let localMatch = self.libraryVM.artists.first(where: { $0.name.caseInsensitiveCompare(song.artist) == .orderedSame }) {
+                targetArtist = localMatch
+            } else if let searchRes = try? await self.subsonicService.searchAll(query: song.artist),
+                      let matched = searchRes.artists.first(where: { $0.name.caseInsensitiveCompare(song.artist) == .orderedSame }) ?? searchRes.artists.first {
+                targetArtist = matched
+            }
+
+            if let artist = targetArtist {
+                var path = NavigationPath()
+                path.append(artist)
+                self.libraryVM.navigationPath = path
+            } else {
+                self.libraryVM.openLibrarySearch(query: song.artist, scope: .artist)
+            }
+        }
+    }
+
+    public func navigateToAlbum(for song: Song) {
+        isNowPlayingSheetPresented = false
+        selectedTab = 1
+        libraryVM.librarySearchQuery = ""
+
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+
+            var targetAlbum: Album? = nil
+            if let albumId = song.albumId, !albumId.isEmpty {
+                targetAlbum = self.libraryVM.albums.first(where: { $0.id == albumId })
+                    ?? self.libraryVM.newestAlbums.first(where: { $0.id == albumId })
+                    ?? self.libraryVM.frequentAlbums.first(where: { $0.id == albumId })
+                    ?? Album(
+                        id: albumId,
+                        title: song.album ?? "Album",
+                        artist: song.artist,
+                        artistId: song.artistId,
+                        coverArt: song.coverArt,
+                        year: song.year,
+                        genre: song.genre
+                    )
+            } else if let albumTitle = song.album, !albumTitle.isEmpty {
+                if let localMatch = (self.libraryVM.albums + self.libraryVM.newestAlbums).first(where: {
+                    $0.title.caseInsensitiveCompare(albumTitle) == .orderedSame
+                }) {
+                    targetAlbum = localMatch
+                } else if let searchRes = try? await self.subsonicService.searchAll(query: albumTitle),
+                          let matched = searchRes.albums.first(where: { $0.title.caseInsensitiveCompare(albumTitle) == .orderedSame }) ?? searchRes.albums.first {
+                    targetAlbum = matched
+                }
+            }
+
+            if let album = targetAlbum {
+                var path = NavigationPath()
+                path.append(album)
+                self.libraryVM.navigationPath = path
+            } else if let albumTitle = song.album, !albumTitle.isEmpty {
+                self.libraryVM.openLibrarySearch(query: albumTitle, scope: .album)
+            }
+        }
     }
 
     // MARK: - Roon-Style Signal Path Builder

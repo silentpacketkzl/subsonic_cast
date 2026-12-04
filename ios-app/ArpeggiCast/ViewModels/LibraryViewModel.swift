@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftUI
 
 @MainActor
 public final class LibraryViewModel: ObservableObject {
@@ -31,6 +32,7 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var librarySearchAlbums: [Album] = []
     @Published public var librarySearchArtists: [Artist] = []
     @Published public var isSearchingLibrary: Bool = false
+    @Published public var navigationPath = NavigationPath()
 
     // Auto Mix
     @Published public var smartMixPresets: [SmartMixPreset] = []
@@ -413,6 +415,20 @@ public final class LibraryViewModel: ObservableObject {
             ["#5E5CE6", "#64D2FF"]
         ]
 
+        for vibe in DynamicVibe.allCases {
+            presets.append(
+                SmartMixPreset(
+                    id: "mix-vibe-\(vibe.rawValue.lowercased())",
+                    title: "\(vibe.rawValue) Mix",
+                    subtitle: vibe.subtitle,
+                    strategy: .vibeMix,
+                    vibe: vibe,
+                    iconName: vibe.iconName,
+                    accentHex: vibe.accentHex
+                )
+            )
+        }
+
         for (idx, genre) in genres.prefix(4).enumerated() {
             presets.append(
                 SmartMixPreset(
@@ -434,6 +450,7 @@ public final class LibraryViewModel: ObservableObject {
         generatedPlaylistTitle = preset.title
         return await generateAutoPlaylist(
             strategy: preset.strategy,
+            vibe: preset.vibe,
             selectedGenres: preset.genres,
             fromYear: preset.fromYear,
             toYear: preset.toYear,
@@ -456,6 +473,8 @@ public final class LibraryViewModel: ObservableObject {
 
     public func generateAutoPlaylist(
         strategy: AutoPlaylistStrategy,
+        vibe: DynamicVibe? = nil,
+        customMoodPrompt: String? = nil,
         selectedGenres: [String],
         fromYear: Int? = nil,
         toYear: Int? = nil,
@@ -465,21 +484,124 @@ public final class LibraryViewModel: ObservableObject {
         isGeneratingPlaylist = true
         defer { isGeneratingPlaylist = false }
 
-        var pool: [Song] = []
+        var scoredPool: [(song: Song, weight: Double)] = []
+
+        func addCandidates(_ songs: [Song], baseWeight: Double) {
+            for s in songs {
+                scoredPool.append((s, baseWeight))
+            }
+        }
 
         do {
             switch strategy {
+            case .vibeMix:
+                let activeVibe = vibe ?? .chill
+                let customTerms = (customMoodPrompt ?? "")
+                    .lowercased()
+                    .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                    .map(String.init)
+                    .filter { $0.count >= 3 }
+
+                let keywords = activeVibe.genreKeywords + customTerms
+                let excluded = activeVibe.excludedGenreKeywords
+
+                // Match library genres against vibe keywords + user-selected genres
+                let matchedLibraryGenres = genres.map { $0.name }.filter { gName in
+                    let lower = gName.lowercased()
+                    if excluded.contains(where: { lower.contains($0) }) { return false }
+                    return keywords.contains(where: { lower.contains($0) }) ||
+                           selectedGenres.contains(where: { $0.caseInsensitiveCompare(gName) == .orderedSame })
+                }
+
+                // 1. Concurrent fetch from matched Navidrome genres
+                if !matchedLibraryGenres.isEmpty {
+                    let perGenre = max(14, (size * 2) / max(1, matchedLibraryGenres.count))
+                    await withTaskGroup(of: [Song].self) { group in
+                        for genre in matchedLibraryGenres.prefix(6) {
+                            group.addTask { [subsonicService] in
+                                (try? await subsonicService.getSongsByGenre(genre: genre, count: perGenre)) ?? []
+                            }
+                        }
+                        for await batch in group {
+                            for s in batch {
+                                scoredPool.append((s, 1.9))
+                            }
+                        }
+                    }
+                }
+
+                // 2. Match custom/vibe keywords in cached allSongs (title, album, genre)
+                if !allSongs.isEmpty {
+                    let localHits = allSongs.filter { song in
+                        let gLower = (song.genre ?? "").lowercased()
+                        if excluded.contains(where: { gLower.contains($0) }) { return false }
+                        let hay = "\(song.title) \(song.album ?? "") \(song.genre ?? "")".lowercased()
+                        return keywords.contains(where: { hay.contains($0) })
+                    }
+                    addCandidates(localHits, baseWeight: 1.7)
+                }
+
+                // 3. MusicBrainz tag artists matched against Navidrome
+                let mbTags = customTerms.isEmpty ? activeVibe.musicBrainzTags : (customTerms + activeVibe.musicBrainzTags)
+                let mbArtists = await ExternalIntegrationsService.shared.fetchMusicBrainzArtistsForTags(Array(mbTags.prefix(3)), limit: 10)
+                await withTaskGroup(of: [Song].self) { group in
+                    for artistName in mbArtists.prefix(6) {
+                        group.addTask { [subsonicService] in
+                            guard let found = try? await subsonicService.search(query: artistName) else { return [] }
+                            return found.filter { $0.artist.localizedCaseInsensitiveContains(artistName) }.prefix(3).map { $0 }
+                        }
+                    }
+                    for await batch in group {
+                        addCandidates(batch, baseWeight: 1.5)
+                    }
+                }
+
+                // 4. Custom keyword Navidrome search if user typed a custom vibe
+                for term in customTerms.prefix(2) {
+                    if let found = try? await subsonicService.search(query: term) {
+                        addCandidates(found, baseWeight: 1.8)
+                    }
+                }
+
+                // 5. Fallback fill with random songs respecting excluded genres + tempo/duration heuristic
+                if scoredPool.count < size {
+                    let rand = try await subsonicService.getRandomSongs(size: size * 2, genre: selectedGenres.first, fromYear: fromYear, toYear: toYear)
+                    for s in rand {
+                        let gLower = (s.genre ?? "").lowercased()
+                        if excluded.contains(where: { gLower.contains($0) }) { continue }
+                        var w = 0.85
+                        if activeVibe == .workout || activeVibe == .dance || activeVibe == .party {
+                            if s.duration >= 120 && s.duration <= 300 { w += 0.25 }
+                        } else if activeVibe == .relax || activeVibe == .midnight || activeVibe == .focus {
+                            if s.duration >= 180 { w += 0.2 }
+                        }
+                        scoredPool.append((s, w))
+                    }
+                }
+
             case .genreBlend:
                 if selectedGenres.isEmpty {
-                    pool = try await subsonicService.getRandomSongs(size: size, fromYear: fromYear, toYear: toYear)
+                    let rand = try await subsonicService.getRandomSongs(size: size * 2, fromYear: fromYear, toYear: toYear)
+                    addCandidates(rand, baseWeight: 1.0)
                 } else {
-                    let perGenre = max(12, (size * 2) / selectedGenres.count)
-                    for genre in selectedGenres {
-                        let genreSongs = try await subsonicService.getSongsByGenre(genre: genre, count: perGenre)
-                        pool.append(contentsOf: genreSongs)
-                        if let fromYear = fromYear, let toYear = toYear {
-                            let yearSongs = try await subsonicService.getRandomSongs(size: 15, genre: genre, fromYear: fromYear, toYear: toYear)
-                            pool.append(contentsOf: yearSongs)
+                    let perGenre = max(14, (size * 2) / max(1, selectedGenres.count))
+                    await withTaskGroup(of: [Song].self) { group in
+                        for genre in selectedGenres {
+                            group.addTask { [subsonicService] in
+                                var bucket = (try? await subsonicService.getSongsByGenre(genre: genre, count: perGenre)) ?? []
+                                if let fy = fromYear, let ty = toYear {
+                                    let yearPicks = (try? await subsonicService.getRandomSongs(size: 18, genre: genre, fromYear: fy, toYear: ty)) ?? []
+                                    bucket.append(contentsOf: yearPicks)
+                                }
+                                return bucket
+                            }
+                        }
+                        for await bucket in group {
+                            // Give equal priority to each genre bucket so small genres are represented
+                            for (idx, s) in bucket.shuffled().enumerated() {
+                                let quotaBonus = idx < max(4, size / max(1, selectedGenres.count)) ? 1.5 : 0.9
+                                scoredPool.append((s, quotaBonus))
+                            }
                         }
                     }
                 }
@@ -498,41 +620,82 @@ public final class LibraryViewModel: ObservableObject {
                     mbTags = genres.prefix(3).map { $0.name }
                 }
                 let uniqueTags = Array(Set(mbTags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
-                let mbArtists = await ExternalIntegrationsService.shared.fetchMusicBrainzArtistsForTags(uniqueTags, limit: 12)
-                for artistName in mbArtists.prefix(10) {
-                    if let found = try? await subsonicService.search(query: artistName) {
-                        let matching = found.filter { $0.artist.localizedCaseInsensitiveContains(artistName) }
-                        pool.append(contentsOf: matching.isEmpty ? Array(found.prefix(3)) : Array(matching.prefix(4)))
+
+                // Fetch MusicBrainz tag-related artists + genre tracks in parallel
+                let mbArtists = await ExternalIntegrationsService.shared.fetchMusicBrainzArtistsForTags(uniqueTags, limit: 15)
+                let mbArtistSet = Set(mbArtists.map { $0.lowercased() })
+
+                // Fast local match against cached library songs if available
+                if !allSongs.isEmpty {
+                    let localMatches = allSongs.filter { song in
+                        let artistHit = mbArtistSet.contains(song.artist.lowercased())
+                        let genreHit = uniqueTags.contains { ($0).localizedCaseInsensitiveCompare(song.genre ?? "") == .orderedSame }
+                        return artistHit || genreHit
+                    }
+                    addCandidates(localMatches, baseWeight: 1.6)
+                }
+
+                // Concurrent Navidrome search & genre fetch
+                await withTaskGroup(of: [(Song, Double)].self) { group in
+                    for artistName in mbArtists.prefix(8) {
+                        group.addTask { [subsonicService] in
+                            guard let found = try? await subsonicService.search(query: artistName) else { return [] }
+                            let exact = found.filter { $0.artist.localizedCaseInsensitiveContains(artistName) }
+                            let picks = exact.isEmpty ? Array(found.prefix(3)) : Array(exact.prefix(4))
+                            return picks.map { ($0, 1.8) }
+                        }
+                    }
+                    for tag in uniqueTags.prefix(3) {
+                        group.addTask { [subsonicService] in
+                            let songs = (try? await subsonicService.getSongsByGenre(genre: tag, count: 20)) ?? []
+                            return songs.map { ($0, 1.3) }
+                        }
+                    }
+                    for await batch in group {
+                        scoredPool.append(contentsOf: batch)
                     }
                 }
-                for tag in uniqueTags.prefix(3) {
-                    if let genreSongs = try? await subsonicService.getSongsByGenre(genre: tag, count: 15) {
-                        pool.append(contentsOf: genreSongs)
-                    }
-                }
-                if pool.count < size {
+
+                if scoredPool.count < size {
                     let rand = try await subsonicService.getRandomSongs(size: size, genre: uniqueTags.first, fromYear: fromYear, toYear: toYear)
-                    pool.append(contentsOf: rand)
+                    addCandidates(rand, baseWeight: 0.7)
                 }
 
             case .discovery:
                 if selectedGenres.isEmpty {
-                    pool = try await subsonicService.getRandomSongs(size: size * 2, fromYear: fromYear, toYear: toYear)
+                    let rand = try await subsonicService.getRandomSongs(size: size * 3, fromYear: fromYear, toYear: toYear)
+                    for s in rand {
+                        let freshness = (s.playCount ?? 0) == 0 ? 1.5 : 1.0
+                        scoredPool.append((s, freshness))
+                    }
                 } else {
-                    for genre in selectedGenres {
-                        let rand = try await subsonicService.getRandomSongs(size: 20, genre: genre, fromYear: fromYear, toYear: toYear)
-                        pool.append(contentsOf: rand)
+                    await withTaskGroup(of: [Song].self) { group in
+                        for genre in selectedGenres {
+                            group.addTask { [subsonicService] in
+                                (try? await subsonicService.getRandomSongs(size: 25, genre: genre, fromYear: fromYear, toYear: toYear)) ?? []
+                            }
+                        }
+                        for await batch in group {
+                            for s in batch {
+                                let freshness = (s.playCount ?? 0) == 0 ? 1.5 : 1.0
+                                scoredPool.append((s, freshness))
+                            }
+                        }
                     }
                 }
 
             case .deepCuts:
                 let basePool = try await subsonicService.getRandomSongs(
-                    size: max(50, size * 2),
+                    size: max(60, size * 3),
                     genre: selectedGenres.first,
                     fromYear: fromYear,
                     toYear: toYear
                 )
-                pool = basePool.sorted { ($0.playCount ?? 0) < ($1.playCount ?? 0) }
+                for s in basePool {
+                    let plays = Double(s.playCount ?? 0)
+                    let score = 2.5 / (1.0 + plays * 0.6)
+                    scoredPool.append((s, score))
+                }
 
             case .favoritesMix:
                 let starred = try await subsonicService.getStarred()
@@ -544,106 +707,152 @@ public final class LibraryViewModel: ObservableObject {
                     }
                     if !filtered.isEmpty { favs = filtered }
                 }
-                pool.append(contentsOf: favs)
+                addCandidates(favs, baseWeight: 2.2)
 
-                for seed in favs.shuffled().prefix(3) {
-                    if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: 10) {
-                        pool.append(contentsOf: sim)
+                await withTaskGroup(of: [Song].self) { group in
+                    for seed in favs.shuffled().prefix(4) {
+                        group.addTask { [subsonicService] in
+                            (try? await subsonicService.getSimilarSongs2(id: seed.id, count: 10)) ?? []
+                        }
+                    }
+                    for await sim in group {
+                        addCandidates(sim, baseWeight: 1.5)
                     }
                 }
-                if pool.count < size {
+                if scoredPool.count < size {
                     let genrePick = selectedGenres.first ?? favs.first?.genre
                     let extra = try await subsonicService.getRandomSongs(size: size, genre: genrePick)
-                    pool.append(contentsOf: extra)
+                    addCandidates(extra, baseWeight: 0.8)
                 }
 
             case .decadeMix:
                 let startY = fromYear ?? 1990
                 let endY = toYear ?? 2026
                 if selectedGenres.isEmpty {
-                    pool = try await subsonicService.getRandomSongs(size: size * 2, fromYear: startY, toYear: endY)
+                    let songs = try await subsonicService.getRandomSongs(size: size * 3, fromYear: startY, toYear: endY)
+                    addCandidates(songs, baseWeight: 1.2)
                 } else {
-                    for genre in selectedGenres {
-                        let songs = try await subsonicService.getRandomSongs(size: 20, genre: genre, fromYear: startY, toYear: endY)
-                        pool.append(contentsOf: songs)
+                    await withTaskGroup(of: [Song].self) { group in
+                        for genre in selectedGenres {
+                            group.addTask { [subsonicService] in
+                                (try? await subsonicService.getRandomSongs(size: 25, genre: genre, fromYear: startY, toYear: endY)) ?? []
+                            }
+                        }
+                        for await batch in group {
+                            addCandidates(batch, baseWeight: 1.3)
+                        }
                     }
                 }
 
             case .songRadio:
                 if let seed = seedSong {
-                    pool.append(seed)
+                    scoredPool.append((seed, 10.0))
                     if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: size) {
-                        pool.append(contentsOf: sim)
+                        addCandidates(sim, baseWeight: 2.0)
                     }
-                    // Last.fm fallback enrichment if server has few similar matches
-                    if pool.count < size / 2 {
-                        let lfmTracks = await ExternalIntegrationsService.shared.fetchLastFmSimilarTrackTitles(song: seed, limit: 10)
-                        for item in lfmTracks {
-                            if let found = try? await subsonicService.search(query: "\(item.artist) \(item.track)"),
-                               let best = found.first {
-                                pool.append(best)
+                    if scoredPool.count < size / 2 {
+                        let lfmTracks = await ExternalIntegrationsService.shared.fetchLastFmSimilarTrackTitles(song: seed, limit: 12)
+                        await withTaskGroup(of: Song?.self) { group in
+                            for item in lfmTracks {
+                                group.addTask { [subsonicService] in
+                                    guard let found = try? await subsonicService.search(query: "\(item.artist) \(item.track)") else { return nil }
+                                    return found.first
+                                }
+                            }
+                            for await match in group {
+                                if let s = match { scoredPool.append((s, 1.7)) }
                             }
                         }
                     }
-                    if pool.count < size, let genre = seed.genre, !genre.isEmpty {
+                    if scoredPool.count < size, let genre = seed.genre, !genre.isEmpty {
                         let genreSongs = try await subsonicService.getSongsByGenre(genre: genre, count: size)
-                        pool.append(contentsOf: genreSongs)
+                        addCandidates(genreSongs, baseWeight: 1.1)
                     }
                 }
-                if pool.count < size {
+                if scoredPool.count < size {
                     let extra = try await subsonicService.getRandomSongs(size: size, genre: selectedGenres.first)
-                    pool.append(contentsOf: extra)
+                    addCandidates(extra, baseWeight: 0.7)
                 }
             }
         } catch {
             self.errorMessage = error.localizedDescription
+            DiagnosticLogger.log(.error, "Auto Playlist generation error: \(error.localizedDescription)")
         }
 
+        // Year filter
         if let fromY = fromYear, let toY = toYear {
-            let yearFiltered = pool.filter { song in
-                guard let y = song.year else { return true }
+            let yearFiltered = scoredPool.filter { item in
+                guard let y = item.song.year else { return true }
                 return y >= fromY && y <= toY
             }
             if !yearFiltered.isEmpty {
-                pool = yearFiltered
+                scoredPool = yearFiltered
             }
         }
 
-        let deduped = deduplicateAndBalance(pool, seedSong: seedSong, limit: size)
-        ingestStarredFlags(from: deduped)
-        self.generatedPlaylistSongs = deduped
-        return deduped
+        let curated = curateAndBalance(scoredPool, seedSong: seedSong, limit: size)
+        ingestStarredFlags(from: curated)
+        self.generatedPlaylistSongs = curated
+        DiagnosticLogger.log(.info, "Generated '\(generatedPlaylistTitle)' (\(curated.count) tracks, strategy=\(strategy.rawValue))")
+        return curated
     }
 
-    private func deduplicateAndBalance(_ songs: [Song], seedSong: Song?, limit: Int) -> [Song] {
-        var seen = Set<String>()
-        var unique: [Song] = []
-        for song in songs {
-            if !seen.contains(song.id) {
-                seen.insert(song.id)
-                unique.append(song)
+    public func removeGeneratedSong(at index: Int) {
+        guard generatedPlaylistSongs.indices.contains(index) else { return }
+        generatedPlaylistSongs.remove(at: index)
+    }
+
+    private func curateAndBalance(_ candidates: [(song: Song, weight: Double)], seedSong: Song?, limit: Int) -> [Song] {
+        // Deduplicate by song id, keeping highest weight
+        var bestById: [String: (song: Song, score: Double)] = [:]
+        for item in candidates {
+            let jitter = Double.random(in: 0.0...0.35)
+            let totalScore = item.weight + jitter
+            if let existing = bestById[item.song.id] {
+                if totalScore > existing.score {
+                    bestById[item.song.id] = (item.song, totalScore)
+                }
+            } else {
+                bestById[item.song.id] = (item.song, totalScore)
             }
         }
 
+        var ranked = bestById.values.sorted { $0.score > $1.score }.map { $0.song }
         if let seed = seedSong {
-            unique.removeAll { $0.id == seed.id }
-            let rest = spreadArtists(unique.shuffled())
-            return Array(([seed] + rest).prefix(limit))
-        } else {
-            return Array(spreadArtists(unique.shuffled()).prefix(limit))
+            ranked.removeAll { $0.id == seed.id }
+            let balanced = spreadArtistsWithCap(ranked, maxPerArtist: max(2, limit / 6))
+            return Array(([seed] + balanced).prefix(limit))
         }
+        return Array(spreadArtistsWithCap(ranked, maxPerArtist: max(2, limit / 6)).prefix(limit))
     }
 
-    private func spreadArtists(_ songs: [Song]) -> [Song] {
+    private func spreadArtistsWithCap(_ songs: [Song], maxPerArtist: Int) -> [Song] {
         var remaining = songs
         var result: [Song] = []
+        var artistCounts: [String: Int] = [:]
+        var deferred: [Song] = []
+
         while !remaining.isEmpty {
             let lastArtist = result.last?.artist
-            if let idx = remaining.firstIndex(where: { $0.artist != lastArtist }) {
-                result.append(remaining.remove(at: idx))
+            if let idx = remaining.firstIndex(where: {
+                $0.artist != lastArtist && (artistCounts[$0.artist] ?? 0) < maxPerArtist
+            }) {
+                let pick = remaining.remove(at: idx)
+                result.append(pick)
+                artistCounts[pick.artist, default: 0] += 1
+            } else if let idx = remaining.firstIndex(where: { $0.artist != lastArtist }) {
+                deferred.append(remaining.remove(at: idx))
             } else {
-                result.append(remaining.removeFirst())
+                deferred.append(remaining.removeFirst())
             }
+        }
+
+        // Fill remaining slots if pool was small
+        for s in deferred where result.last?.artist != s.artist {
+            result.append(s)
+        }
+        for s in deferred where !result.contains(where: { $0.id == s.id }) {
+            result.append(s)
         }
         return result
     }

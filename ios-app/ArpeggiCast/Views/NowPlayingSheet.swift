@@ -78,6 +78,7 @@ public struct NowPlayingSheet: View {
     @State private var panelMode: PanelMode = .player
     @State private var isDraggingVolume: Bool = false
     @State private var dragVolumeValue: Float = 0.8
+    @State private var artworkDragOffset: CGFloat = 0
 
     private var song: Song? {
         playerVM.displayedSong
@@ -127,48 +128,6 @@ public struct NowPlayingSheet: View {
                     }
 
                     Spacer()
-
-                    Button(action: {
-                        playerVM.isDevicePickerPresented = true
-                    }) {
-                        HStack(spacing: 6) {
-                            Image(systemName: outputIconName)
-                                .font(.system(size: 12, weight: .bold))
-                            Text(playerVM.activeDeviceName)
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundColor(outputAccentColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.14))
-                        .clipShape(Capsule())
-                    }
-
-                    Spacer()
-
-                    if let current = song {
-                        HStack(spacing: 4) {
-                            Button(action: {
-                                playerVM.inspectedSong = current
-                            }) {
-                                Image(systemName: "info.circle")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.8))
-                                    .frame(width: 32, height: 36)
-                            }
-
-                            Button(action: {
-                                playerVM.toggleStar(song: current)
-                            }) {
-                                Image(systemName: playerVM.isStarred(current) ? "heart.fill" : "heart")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundColor(playerVM.isStarred(current) ? .pink : .white.opacity(0.8))
-                                    .frame(width: 32, height: 36)
-                            }
-                        }
-                    } else {
-                        Spacer().frame(width: 64)
-                    }
                 }
                 .padding(.horizontal, 20)
 
@@ -183,7 +142,7 @@ public struct NowPlayingSheet: View {
                                 .foregroundColor(.white)
                                 .lineLimit(1)
                             Button(action: {
-                                playerVM.navigateToLibrarySearch(query: current.artist, scope: .artist)
+                                playerVM.navigateToArtist(for: current)
                             }) {
                                 Text(current.artist)
                                     .font(.system(size: 13))
@@ -294,10 +253,80 @@ public struct NowPlayingSheet: View {
 
             if let current = song {
                 ArtworkImage(urlString: current.coverArt, cornerRadius: 18)
-                    .frame(width: 285, height: 285)
+                    .frame(width: 280, height: 280)
                     .shadow(color: Color.black.opacity(0.55), radius: 26, x: 0, y: 14)
                     .scaleEffect(playerVM.isPlaying ? 1.0 : 0.88)
+                    .offset(x: artworkDragOffset)
+                    .opacity(1.0 - min(0.45, abs(Double(artworkDragOffset)) / 320.0))
                     .animation(.spring(response: 0.45, dampingFraction: 0.72), value: playerVM.isPlaying)
+                    .gesture(
+                        DragGesture(minimumDistance: 20)
+                            .onChanged { value in
+                                if abs(value.translation.width) > abs(value.translation.height) {
+                                    artworkDragOffset = value.translation.width * 0.75
+                                }
+                            }
+                            .onEnded { value in
+                                let dx = value.translation.width
+                                let predicted = value.predictedEndTranslation.width
+                                if abs(dx) > abs(value.translation.height) {
+                                    if dx < -70 || predicted < -140 {
+                                        playerVM.next()
+                                    } else if dx > 70 || predicted > 140 {
+                                        playerVM.prev()
+                                    }
+                                }
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
+                                    artworkDragOffset = 0
+                                }
+                            }
+                    )
+
+                // Below Album Art: Favorite (Left) | Format & Bitrate (Middle) | Song Info (Right)
+                HStack(spacing: 10) {
+                    Button(action: {
+                        playerVM.toggleStar(song: current)
+                    }) {
+                        Image(systemName: playerVM.isStarred(current) ? "heart.fill" : "heart")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(playerVM.isStarred(current) ? .pink : .white.opacity(0.85))
+                            .frame(width: 36, height: 36)
+                    }
+
+                    Spacer()
+
+                    Button(action: {
+                        playerVM.isSignalPathPresented = true
+                    }) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(current.isLosslessCodec ? Color.cyan : Color.green)
+                                .frame(width: 6, height: 6)
+                            Text(streamBadgeText(for: current))
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white.opacity(0.92))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Capsule())
+                    }
+
+                    Spacer()
+
+                    Button(action: {
+                        playerVM.inspectedSong = current
+                    }) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                            .frame(width: 36, height: 36)
+                    }
+                }
+                .padding(.horizontal, 26)
+                .padding(.top, 2)
             } else {
                 ArtworkImage(urlString: nil, cornerRadius: 18)
                     .frame(width: 270, height: 270)
@@ -305,7 +334,7 @@ public struct NowPlayingSheet: View {
 
             Spacer(minLength: 4)
 
-            // Title, Tappable Artist & Album, Download + Tappable Signal Path Quality Pill
+            // Title, Tappable Artist & Album, Download Button
             if let current = song {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 5) {
@@ -316,7 +345,7 @@ public struct NowPlayingSheet: View {
 
                         HStack(spacing: 6) {
                             Button(action: {
-                                playerVM.navigateToLibrarySearch(query: current.artist, scope: .artist)
+                                playerVM.navigateToArtist(for: current)
                             }) {
                                 Text(current.artist)
                                     .font(.system(size: 16, weight: .semibold))
@@ -330,7 +359,7 @@ public struct NowPlayingSheet: View {
                                     .foregroundColor(.white.opacity(0.45))
 
                                 Button(action: {
-                                    playerVM.navigateToLibrarySearch(query: album, scope: .album)
+                                    playerVM.navigateToAlbum(for: current)
                                 }) {
                                     Text(album)
                                         .font(.system(size: 15, weight: .medium))
@@ -344,35 +373,16 @@ public struct NowPlayingSheet: View {
 
                     Spacer()
 
-                    HStack(spacing: 8) {
-                        Button(action: {
-                            if cacheService.isDownloaded(current.id) {
-                                cacheService.removeTrack(songId: current.id)
-                            } else {
-                                playerVM.downloadSong(current)
-                            }
-                        }) {
-                            Image(systemName: cacheService.isDownloaded(current.id) ? "arrow.down.circle.fill" : "arrow.down.circle")
-                                .font(.system(size: 19))
-                                .foregroundColor(cacheService.isDownloaded(current.id) ? .blue : .white.opacity(0.75))
+                    Button(action: {
+                        if cacheService.isDownloaded(current.id) {
+                            cacheService.removeTrack(songId: current.id)
+                        } else {
+                            playerVM.downloadSong(current)
                         }
-
-                        Button(action: {
-                            playerVM.isSignalPathPresented = true
-                        }) {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(current.isLosslessCodec ? Color.cyan : Color.green)
-                                    .frame(width: 6, height: 6)
-                                Text(streamBadgeText(for: current))
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(.white.opacity(0.92))
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.15))
-                            .cornerRadius(7)
-                        }
+                    }) {
+                        Image(systemName: cacheService.isDownloaded(current.id) ? "arrow.down.circle.fill" : "arrow.down.circle")
+                            .font(.system(size: 21))
+                            .foregroundColor(cacheService.isDownloaded(current.id) ? .blue : .white.opacity(0.78))
                     }
                 }
                 .padding(.horizontal, 26)
@@ -454,8 +464,19 @@ public struct NowPlayingSheet: View {
     }
 
     private func streamBadgeText(for song: Song) -> String {
-        if let badge = song.qualityBadge, (networkMonitor.activeQuality == .original || playerVM.isPlayingFromOfflineCache || playerVM.isJukeboxMode) {
-            return badge
+        if networkMonitor.activeQuality == .original || playerVM.isPlayingFromOfflineCache || playerVM.isJukeboxMode {
+            let codec = (song.suffix ?? playerVM.localPlayer.liveAudioSpecs.codec ?? "AUDIO").uppercased()
+            var parts: [String] = [codec]
+            if let bd = song.bitDepth ?? playerVM.localPlayer.liveAudioSpecs.bitDepth,
+               let sr = song.formattedSampleRate {
+                parts.append("\(bd)-bit/\(sr)")
+            } else if let sr = song.formattedSampleRate {
+                parts.append(sr)
+            }
+            if let br = song.bitRate, br > 0 {
+                parts.append("\(br) kbps")
+            }
+            return parts.joined(separator: " • ")
         }
         return "\(networkMonitor.connectionType.rawValue) • \(networkMonitor.activeQuality.shortLabel)"
     }
