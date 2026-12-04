@@ -14,10 +14,10 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Select Xcode 15
-        run: sudo xcode-select -s /Applications/Xcode_15.4.app/Contents/Developer
+      - name: Check Xcode Version
+        run: xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -26,9 +26,6 @@ jobs:
         run: |
           cd ios-app
           xcodegen generate
-          # Patch project file for Xcode 15 compatibility (downgrade objectVersion from 77 to 56)
-          perl -pi -e 's/objectVersion = \d+;/objectVersion = 56;/g' ArpeggiCast.xcodeproj/project.pbxproj
-          perl -pi -e 's/compatibilityVersion = "Xcode [^"]+";/compatibilityVersion = "Xcode 14.0";/g' ArpeggiCast.xcodeproj/project.pbxproj
           head -n 12 ArpeggiCast.xcodeproj/project.pbxproj
 
       - name: Build and Archive iOS App
@@ -54,7 +51,7 @@ jobs:
           ls -lh ArpeggiCast.ipa
 
       - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ArpeggiCast-IPA
           path: ArpeggiCast.ipa
