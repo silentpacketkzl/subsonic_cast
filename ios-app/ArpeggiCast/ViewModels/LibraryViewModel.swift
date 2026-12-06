@@ -71,7 +71,81 @@ public final class LibraryViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        restoreLibraryCacheIfAvailable()
         loadInitialData()
+    }
+
+    private struct LibrarySnapshot: Codable {
+        let serverUrl: String
+        let albums: [Album]
+        let newestAlbums: [Album]
+        let frequentAlbums: [Album]
+        let artists: [Artist]
+        let genres: [Genre]
+        let playlists: [Playlist]
+        let starredAlbums: [Album]
+        let starredSongs: [Song]
+        let recentSongs: [Song]
+        let allSongs: [Song]
+        let savedAt: Date
+    }
+
+    private var libraryCacheFileUrl: URL? {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("submusic_library_cache.json")
+    }
+
+    private func restoreLibraryCacheIfAvailable() {
+        guard subsonicService.isConfigured,
+              let url = libraryCacheFileUrl,
+              FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let snap = try? JSONDecoder().decode(LibrarySnapshot.self, from: data),
+              snap.serverUrl == subsonicService.serverUrl else {
+            return
+        }
+
+        self.albums = snap.albums
+        self.newestAlbums = snap.newestAlbums
+        self.frequentAlbums = snap.frequentAlbums
+        self.artists = snap.artists
+        self.genres = snap.genres
+        self.playlists = snap.playlists
+        self.starredAlbums = snap.starredAlbums
+        self.starredSongs = snap.starredSongs
+        self.starredSongIds = Set(snap.starredSongs.map { $0.id })
+        self.recentSongs = snap.recentSongs
+        self.allSongs = snap.allSongs
+        self.ingestStarredFlags(from: snap.recentSongs)
+        self.ingestStarredFlags(from: snap.allSongs)
+        self.rebuildSmartMixPresets()
+        DiagnosticLogger.log(.cache, "Restored cached library (\(snap.albums.count) albums, \(snap.allSongs.count) songs)")
+    }
+
+    private func persistLibraryCache() {
+        guard subsonicService.isConfigured, let url = libraryCacheFileUrl else { return }
+        let snapshot = LibrarySnapshot(
+            serverUrl: subsonicService.serverUrl,
+            albums: albums,
+            newestAlbums: newestAlbums,
+            frequentAlbums: frequentAlbums,
+            artists: artists,
+            genres: genres,
+            playlists: playlists,
+            starredAlbums: starredAlbums,
+            starredSongs: starredSongs,
+            recentSongs: recentSongs,
+            allSongs: allSongs,
+            savedAt: Date()
+        )
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     public func isStarred(_ songId: String) -> Bool {
@@ -178,7 +252,9 @@ public final class LibraryViewModel: ObservableObject {
 
     public func loadInitialData() {
         Task {
-            isLoading = true
+            if albums.isEmpty && recentSongs.isEmpty {
+                isLoading = true
+            }
             errorMessage = nil
 
             if !subsonicService.isConfigured {
@@ -230,6 +306,10 @@ public final class LibraryViewModel: ObservableObject {
                 }
 
                 self.rebuildSmartMixPresets()
+                self.persistLibraryCache()
+                if self.allSongs.isEmpty {
+                    self.loadAllSongsIfNeeded(force: false)
+                }
                 DiagnosticLogger.log(.info, "Synced Navidrome library: \(recent.count) recent albums, \(art.count) artists, \(gen.count) genres, \(starred.songs.count) favorites")
             } catch {
                 self.errorMessage = error.localizedDescription
@@ -268,6 +348,7 @@ public final class LibraryViewModel: ObservableObject {
                 let songs = try await subsonicService.getAllSongs()
                 self.allSongs = songs
                 self.ingestStarredFlags(from: songs)
+                self.persistLibraryCache()
                 DiagnosticLogger.log(.info, "Loaded all \(songs.count) songs for Library Songs view")
             } catch {
                 DiagnosticLogger.log(.error, "Failed loading all songs: \(error.localizedDescription)")

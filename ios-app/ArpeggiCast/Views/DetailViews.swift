@@ -131,7 +131,8 @@ public struct AlbumDetailView: View {
             .padding(.bottom, 100)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: album.id) {
+            songs = []
             isLoading = true
             songs = (try? await libraryVM.subsonicService.getAlbumSongs(albumId: album.id)) ?? []
             isLoading = false
@@ -275,7 +276,11 @@ public struct ArtistDetailView: View {
         }
         .navigationTitle(artist.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: artist.id) {
+            albums = []
+            biography = nil
+            similarArtists = []
+            fanartAssets = nil
             isLoading = true
             if let result = try? await libraryVM.subsonicService.getArtist(artistId: artist.id) {
                 self.albums = result.albums
@@ -388,7 +393,8 @@ public struct PlaylistDetailView: View {
             .padding(.bottom, 100)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: playlist.id) {
+            songs = []
             isLoading = true
             let res = try? await libraryVM.subsonicService.getPlaylistSongs(playlistId: playlist.id)
             songs = res?.songs ?? []

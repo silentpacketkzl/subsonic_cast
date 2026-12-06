@@ -53,6 +53,7 @@ public struct MiniPlayerView: View {
                     Spacer()
 
                     Button(action: {
+                        HapticFeedback.tap(intensity: 0.55)
                         playerVM.isDevicePickerPresented = true
                     }) {
                         Image(systemName: playerVM.isJukeboxMode ? "hifispeaker.2.fill" : (playerVM.isCasting ? "desktopcomputer" : "airplayaudio"))
@@ -62,6 +63,7 @@ public struct MiniPlayerView: View {
                     }
 
                     Button(action: {
+                        HapticFeedback.playPause()
                         playerVM.togglePlayPause()
                     }) {
                         Image(systemName: playerVM.isPlaying ? "pause.fill" : "play.fill")
@@ -71,6 +73,7 @@ public struct MiniPlayerView: View {
                     }
 
                     Button(action: {
+                        HapticFeedback.tap()
                         playerVM.next()
                     }) {
                         Image(systemName: "forward.fill")

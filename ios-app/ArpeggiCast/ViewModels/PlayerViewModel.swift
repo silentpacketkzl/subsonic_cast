@@ -670,6 +670,10 @@ public final class PlayerViewModel: ObservableObject {
             }
 
             if let artist = targetArtist {
+                if !self.libraryVM.navigationPath.isEmpty {
+                    self.libraryVM.navigationPath = NavigationPath()
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
                 var path = NavigationPath()
                 path.append(artist)
                 self.libraryVM.navigationPath = path
@@ -714,6 +718,10 @@ public final class PlayerViewModel: ObservableObject {
             }
 
             if let album = targetAlbum {
+                if !self.libraryVM.navigationPath.isEmpty {
+                    self.libraryVM.navigationPath = NavigationPath()
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
                 var path = NavigationPath()
                 path.append(album)
                 self.libraryVM.navigationPath = path

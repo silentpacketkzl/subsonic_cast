@@ -1,4 +1,27 @@
 import SwiftUI
+import UIKit
+
+@MainActor
+public enum HapticFeedback {
+    private static let softGenerator = UIImpactFeedbackGenerator(style: .soft)
+    private static let lightGenerator = UIImpactFeedbackGenerator(style: .light)
+    private static let selectionGenerator = UISelectionFeedbackGenerator()
+
+    public static func tap(intensity: CGFloat = 0.65) {
+        softGenerator.prepare()
+        softGenerator.impactOccurred(intensity: intensity)
+    }
+
+    public static func playPause() {
+        lightGenerator.prepare()
+        lightGenerator.impactOccurred(intensity: 0.85)
+    }
+
+    public static func scrubTick() {
+        selectionGenerator.prepare()
+        selectionGenerator.selectionChanged()
+    }
+}
 
 extension Color {
     init(hex: String) {

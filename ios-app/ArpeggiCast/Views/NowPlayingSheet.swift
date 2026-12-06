@@ -7,6 +7,8 @@ private struct NowPlayingScrubberView: View {
 
     @State private var isDraggingScrubber: Bool = false
     @State private var dragScrubberValue: Double = 0
+    @State private var lastScrubStep: Int = -1
+    @State private var lastScrubHapticAt: Date = .distantPast
 
     var body: some View {
         VStack(spacing: 6) {
@@ -14,15 +16,29 @@ private struct NowPlayingScrubberView: View {
                 value: Binding(
                     get: { isDraggingScrubber ? dragScrubberValue : min(progress.currentTime, max(1, progress.duration)) },
                     set: { newValue in
+                        if !isDraggingScrubber {
+                            HapticFeedback.tap(intensity: 0.45)
+                        }
                         isDraggingScrubber = true
                         dragScrubberValue = newValue
+
+                        let safeDuration = max(1, progress.duration)
+                        let step = Int((newValue / safeDuration) * 28.0)
+                        let now = Date()
+                        if step != lastScrubStep && now.timeIntervalSince(lastScrubHapticAt) >= 0.055 {
+                            lastScrubStep = step
+                            lastScrubHapticAt = now
+                            HapticFeedback.scrubTick()
+                        }
                     }
                 ),
                 in: 0...max(1, progress.duration),
                 onEditingChanged: { isEditing in
                     if !isEditing {
+                        HapticFeedback.tap(intensity: 0.55)
                         playerVM.seek(to: dragScrubberValue)
                         isDraggingScrubber = false
+                        lastScrubStep = -1
                     }
                 }
             )
@@ -262,7 +278,10 @@ public struct NowPlayingSheet: View {
                             .buttonStyle(.plain)
                         }
                         Spacer()
-                        Button(action: { playerVM.togglePlayPause() }) {
+                        Button(action: {
+                            HapticFeedback.playPause()
+                            playerVM.togglePlayPause()
+                        }) {
                             Image(systemName: playerVM.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                                 .font(.system(size: 34))
                                 .foregroundColor(.white)
@@ -293,6 +312,7 @@ public struct NowPlayingSheet: View {
                 // Clean Monochrome Bottom Action Bar (Lyrics | Output | Queue)
                 HStack(spacing: 48) {
                     Button(action: {
+                        HapticFeedback.tap(intensity: 0.55)
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                             panelMode = (panelMode == .lyrics) ? .player : .lyrics
                         }
@@ -306,6 +326,7 @@ public struct NowPlayingSheet: View {
                     }
 
                     Button(action: {
+                        HapticFeedback.tap(intensity: 0.55)
                         playerVM.isDevicePickerPresented = true
                     }) {
                         Image(systemName: outputIconName)
@@ -317,6 +338,7 @@ public struct NowPlayingSheet: View {
                     }
 
                     Button(action: {
+                        HapticFeedback.tap(intensity: 0.55)
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                             panelMode = (panelMode == .queue) ? .player : .queue
                         }
@@ -361,6 +383,7 @@ public struct NowPlayingSheet: View {
                 // Below Album Art: Favorite (Left) | Format & Bitrate (Middle) | Song Info (Right)
                 HStack(spacing: 10) {
                     Button(action: {
+                        HapticFeedback.tap()
                         playerVM.toggleStar(song: current)
                     }) {
                         Image(systemName: playerVM.isStarred(current) ? "heart.fill" : "heart")
@@ -372,6 +395,7 @@ public struct NowPlayingSheet: View {
                     Spacer()
 
                     Button(action: {
+                        HapticFeedback.tap(intensity: 0.5)
                         playerVM.isSignalPathPresented = true
                     }) {
                         Text(streamBadgeText(for: current))
@@ -388,6 +412,7 @@ public struct NowPlayingSheet: View {
                     Spacer()
 
                     Button(action: {
+                        HapticFeedback.tap(intensity: 0.5)
                         playerVM.inspectedSong = current
                     }) {
                         Image(systemName: "info.circle")
@@ -448,6 +473,7 @@ public struct NowPlayingSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button(action: {
+                        HapticFeedback.tap()
                         if cacheService.isDownloaded(current.id) {
                             cacheService.removeTrack(songId: current.id)
                         } else {
@@ -468,7 +494,10 @@ public struct NowPlayingSheet: View {
 
             // Main Transport Controls
             HStack(spacing: 30) {
-                Button(action: { playerVM.toggleShuffle() }) {
+                Button(action: {
+                    HapticFeedback.tap()
+                    playerVM.toggleShuffle()
+                }) {
                     Image(systemName: "shuffle")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(playerVM.isShuffleEnabled ? .black : .white.opacity(0.6))
@@ -477,13 +506,19 @@ public struct NowPlayingSheet: View {
                         .cornerRadius(8)
                 }
 
-                Button(action: { playerVM.prev() }) {
+                Button(action: {
+                    HapticFeedback.tap()
+                    playerVM.prev()
+                }) {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 28))
                         .foregroundColor(.white)
                 }
 
-                Button(action: { playerVM.togglePlayPause() }) {
+                Button(action: {
+                    HapticFeedback.playPause()
+                    playerVM.togglePlayPause()
+                }) {
                     Image(systemName: playerVM.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 36))
                         .foregroundColor(.black)
@@ -493,13 +528,19 @@ public struct NowPlayingSheet: View {
                         .shadow(color: Color.black.opacity(0.25), radius: 12)
                 }
 
-                Button(action: { playerVM.next() }) {
+                Button(action: {
+                    HapticFeedback.tap()
+                    playerVM.next()
+                }) {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 28))
                         .foregroundColor(.white)
                 }
 
-                Button(action: { playerVM.cycleRepeatMode() }) {
+                Button(action: {
+                    HapticFeedback.tap()
+                    playerVM.cycleRepeatMode()
+                }) {
                     Image(systemName: playerVM.repeatMode.systemImage)
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(playerVM.repeatMode == .off ? .white.opacity(0.6) : .black)
@@ -567,26 +608,19 @@ public struct NowPlayingSheet: View {
         .frame(maxWidth: .infinity)
         .frame(height: 296)
         .clipped()
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 16)
-                .onChanged { value in
+        .overlay(
+            HorizontalPanOverlay(
+                onChanged: { dx in
                     guard !isTransitioningArtwork else { return }
-                    if abs(value.translation.width) > abs(value.translation.height) {
-                        artworkDragOffset = value.translation.width
-                    }
-                }
-                .onEnded { value in
+                    artworkDragOffset = dx
+                },
+                onEnded: { dx, vx in
                     guard !isTransitioningArtwork else { return }
-                    let dx = value.translation.width
-                    let predicted = value.predictedEndTranslation.width
-                    let isHorizontal = abs(dx) > abs(value.translation.height)
-
-                    if isHorizontal && (dx < -65 || predicted < -130) && nextSong != nil {
+                    if (dx < -65 || vx < -380) && nextSong != nil {
                         commitSwipeTransition(targetOffset: -carouselStep) {
                             playerVM.next()
                         }
-                    } else if isHorizontal && (dx > 65 || predicted > 130) && prevSong != nil {
+                    } else if (dx > 65 || vx > 380) && prevSong != nil {
                         commitSwipeTransition(targetOffset: carouselStep) {
                             playerVM.prev()
                         }
@@ -596,6 +630,7 @@ public struct NowPlayingSheet: View {
                         }
                     }
                 }
+            )
         )
     }
 
@@ -616,7 +651,7 @@ public struct NowPlayingSheet: View {
 
     private func commitSwipeTransition(targetOffset: CGFloat, action: @escaping () -> Void) {
         isTransitioningArtwork = true
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        HapticFeedback.tap()
 
         withAnimation(.easeOut(duration: 0.20)) {
             artworkDragOffset = targetOffset
@@ -657,6 +692,62 @@ public struct NowPlayingSheet: View {
         case .local: return "airplayaudio"
         case .jukebox: return "hifispeaker.2.fill"
         case .pcCast: return "desktopcomputer"
+        }
+    }
+}
+
+private struct HorizontalPanOverlay: UIViewRepresentable {
+    var onChanged: (CGFloat) -> Void
+    var onEnded: (_ translationX: CGFloat, _ velocityX: CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onChanged: onChanged, onEnded: onEnded)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = true
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onChanged = onChanged
+        context.coordinator.onEnded = onEnded
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onChanged: (CGFloat) -> Void
+        var onEnded: (_ translationX: CGFloat, _ velocityX: CGFloat) -> Void
+
+        init(
+            onChanged: @escaping (CGFloat) -> Void,
+            onEnded: @escaping (_ translationX: CGFloat, _ velocityX: CGFloat) -> Void
+        ) {
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y) * 1.15
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            let translationX = pan.translation(in: pan.view).x
+            let velocityX = pan.velocity(in: pan.view).x
+            switch pan.state {
+            case .began, .changed:
+                onChanged(translationX)
+            case .ended, .cancelled, .failed:
+                onEnded(translationX, velocityX)
+            default:
+                break
+            }
         }
     }
 }

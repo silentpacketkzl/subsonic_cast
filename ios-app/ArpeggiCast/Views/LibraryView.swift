@@ -27,9 +27,11 @@ public struct LibraryView: View {
             .searchable(text: $libraryVM.librarySearchQuery, prompt: "Search Artists, Albums, Songs")
             .navigationDestination(for: Album.self) { album in
                 AlbumDetailView(album: album)
+                    .id(album.id)
             }
             .navigationDestination(for: Artist.self) { artist in
                 ArtistDetailView(artist: artist)
+                    .id(artist.id)
             }
             .refreshable {
                 libraryVM.loadInitialData()

@@ -1,6 +1,38 @@
 import SwiftUI
 
 public struct AutoPlaylistView: View {
+    public enum CreatorTab: String, CaseIterable, Identifiable {
+        case mood = "Mood & AI"
+        case radio = "Song Radio"
+        case custom = "Custom"
+
+        public var id: String { rawValue }
+    }
+
+    public enum CustomRuleStyle: String, CaseIterable, Identifiable {
+        case genreBlend = "Genre Blend"
+        case discovery = "Discovery Mix"
+        case deepCuts = "Deep Cuts"
+        case favoritesMix = "Favorites Mix"
+        case decadeMix = "Time Machine"
+        case musicBrainzMix = "MusicBrainz Mix"
+        case aiClusters = "AudioMuse Clusters"
+
+        public var id: String { rawValue }
+
+        public var strategy: AutoPlaylistStrategy {
+            switch self {
+            case .genreBlend: return .genreBlend
+            case .discovery: return .discovery
+            case .deepCuts: return .deepCuts
+            case .favoritesMix: return .favoritesMix
+            case .decadeMix: return .decadeMix
+            case .musicBrainzMix: return .musicBrainzMix
+            case .aiClusters: return .audioMuseMix
+            }
+        }
+    }
+
     public enum EraFilter: String, CaseIterable, Identifiable {
         case all = "All Eras"
         case twenties = "2020s"
@@ -29,11 +61,11 @@ public struct AutoPlaylistView: View {
     @EnvironmentObject var playerVM: PlayerViewModel
     @EnvironmentObject var integrations: ExternalIntegrationsService
 
-    @State private var selectedStrategy: AutoPlaylistStrategy = .vibeMix
-    @State private var selectedVibe: DynamicVibe = .workout
-    @State private var audioMuseMode: AudioMuseMode = .clapPrompt
-    @State private var customMoodPrompt: String = ""
-    @State private var audioMusePrompt: String = ""
+    @State private var creatorTab: CreatorTab = .mood
+    @State private var selectedVibe: DynamicVibe = .chill
+    @State private var moodPrompt: String = ""
+    @State private var useSonicPathBridge: Bool = false
+    @State private var customRuleStyle: CustomRuleStyle = .genreBlend
     @State private var selectedGenres: Set<String> = []
     @State private var selectedEra: EraFilter = .all
     @State private var targetCount: Int = 25
@@ -48,11 +80,6 @@ public struct AutoPlaylistView: View {
     @State private var showSaveAlert: Bool = false
     @State private var saveFeedback: String?
     @State private var loadingPresetId: String? = nil
-
-    private let strategyColumns = [
-        GridItem(.flexible(), spacing: 8),
-        GridItem(.flexible(), spacing: 8)
-    ]
 
     private var activeSeedSong: Song? {
         customSeedSong ?? playerVM.displayedSong
@@ -70,7 +97,7 @@ public struct AutoPlaylistView: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 22) {
                     suggestionsSection
                     mixBuilderCard
                     if !libraryVM.generatedPlaylistSongs.isEmpty {
@@ -108,7 +135,7 @@ public struct AutoPlaylistView: View {
         }
     }
 
-    // MARK: - Suggested Mixes Strip
+    // MARK: - 1-Tap Quick Mixes
 
     private var suggestionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -120,6 +147,7 @@ public struct AutoPlaylistView: View {
                 LazyHStack(spacing: 12) {
                     ForEach(libraryVM.smartMixPresets) { preset in
                         Button(action: {
+                            HapticFeedback.tap()
                             loadingPresetId = preset.id
                             Task {
                                 let songs = await libraryVM.generatePlaylist(from: preset, size: targetCount)
@@ -139,174 +167,196 @@ public struct AutoPlaylistView: View {
         }
     }
 
-    // MARK: - Mix Studio Card
+    // MARK: - Simplified Create Playlist Card
 
     private var mixBuilderCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Mix Studio")
+                Text("Create Playlist")
                     .font(.title3.bold())
                 Spacer()
-                if !selectedGenres.isEmpty || selectedEra != .all || customSeedSong != nil || customEndSeedSong != nil || !customMoodPrompt.isEmpty || !audioMusePrompt.isEmpty {
-                    Button("Reset") {
-                        selectedGenres.removeAll()
-                        selectedEra = .all
-                        customSeedSong = nil
-                        customEndSeedSong = nil
-                        selectedCluster = nil
-                        customMoodPrompt = ""
-                        audioMusePrompt = ""
+                Menu {
+                    ForEach([15, 25, 40, 60], id: \.self) { count in
+                        Button("\(count) tracks") { targetCount = count }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(targetCount) tracks")
+                        Image(systemName: "chevron.down")
+                            .font(.caption2)
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(.pink)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.09))
+                    .foregroundColor(.primary)
+                    .clipShape(Capsule())
                 }
             }
 
-            // 2-Column Compact Strategy Grid
-            LazyVGrid(columns: strategyColumns, spacing: 8) {
-                ForEach(AutoPlaylistStrategy.allCases) { strategy in
-                    let isSelected = (selectedStrategy == strategy)
+            Picker("Mode", selection: $creatorTab) {
+                ForEach(CreatorTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Group {
+                switch creatorTab {
+                case .mood:
+                    moodTabContent
+                case .radio:
+                    radioTabContent
+                case .custom:
+                    customTabContent
+                }
+            }
+
+            Button(action: generateMix) {
+                HStack(spacing: 8) {
+                    if libraryVM.isGeneratingPlaylist {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    Text(libraryVM.isGeneratingPlaylist ? "Creating..." : "Create Playlist")
+                        .fontWeight(.bold)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(
+                    LinearGradient(
+                        colors: [Color.pink, Color.purple],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .foregroundColor(.white)
+                .cornerRadius(12)
+            }
+            .disabled(libraryVM.isGeneratingPlaylist)
+
+            if let err = libraryVM.errorMessage, !err.isEmpty {
+                Text(err)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
+        }
+        .padding(16)
+        .background(Color.white.opacity(0.05))
+        .cornerRadius(16)
+        .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private var moodTabContent: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 8) {
+                ForEach(DynamicVibe.allCases) { vibe in
+                    let isSelected = (selectedVibe == vibe)
                     Button(action: {
-                        selectedStrategy = strategy
+                        HapticFeedback.tap(intensity: 0.5)
+                        selectedVibe = vibe
                     }) {
-                        HStack(spacing: 8) {
-                            Image(systemName: strategy.iconName)
+                        HStack(spacing: 6) {
+                            Image(systemName: vibe.iconName)
                                 .font(.caption.weight(.bold))
-                                .foregroundColor(isSelected ? .white : .pink)
-                                .frame(width: 18)
-                            Text(strategy.rawValue)
+                            Text(vibe.rawValue)
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(isSelected ? .white : .primary)
-                                .lineLimit(1)
-                            Spacer()
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(isSelected ? Color.pink : Color.white.opacity(0.08))
-                        .cornerRadius(10)
+                        .padding(.vertical, 8)
+                        .background(
+                            isSelected
+                            ? LinearGradient(
+                                colors: [Color(hex: vibe.accentHex[0]), Color(hex: vibe.accentHex[1])],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            : LinearGradient(
+                                colors: [Color.white.opacity(0.09), Color.white.opacity(0.09)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
+        }
+        .frame(height: 36)
 
-            Text(selectedStrategy.subtitle)
-                .font(.caption)
-                .foregroundColor(.secondary)
+        TextField(
+            integrations.isAudioMuseDirectConfigured
+                ? "AudioMuse AI prompt or vibe (optional)"
+                : "Optional mood keyword (e.g. acoustic, rainy, upbeat)",
+            text: $moodPrompt
+        )
+        .font(.subheadline)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.07))
+        .cornerRadius(10)
+    }
 
-            // Mood & Activity Vibe Picker (Workout, Relax, Midnight, Dance, Chill, Travel, Focus, Party)
-            if selectedStrategy == .vibeMix {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Choose Vibe / Activity")
-                        .font(.subheadline.weight(.semibold))
+    @ViewBuilder
+    private var radioTabContent: some View {
+        seedRow(
+            label: useSonicPathBridge ? "Start Track" : "Seed Track (Defaults to Now Playing)",
+            song: activeSeedSong,
+            accent: .pink
+        ) {
+            isSeedPickerPresented = true
+        }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 8) {
-                            ForEach(DynamicVibe.allCases) { vibe in
-                                let isVibeSelected = (selectedVibe == vibe)
-                                Button(action: {
-                                    selectedVibe = vibe
-                                }) {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: vibe.iconName)
-                                            .font(.caption.weight(.bold))
-                                        Text(vibe.rawValue)
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        isVibeSelected
-                                        ? LinearGradient(
-                                            colors: [Color(hex: vibe.accentHex[0]), Color(hex: vibe.accentHex[1])],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                        : LinearGradient(
-                                            colors: [Color.white.opacity(0.09), Color.white.opacity(0.09)],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .foregroundColor(.white)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
+        Toggle("Sonic Bridge (Start -> End Song)", isOn: $useSonicPathBridge)
+            .font(.subheadline)
+            .tint(.pink)
+
+        if useSonicPathBridge {
+            seedRow(
+                label: "Destination End Track",
+                song: customEndSeedSong,
+                accent: .cyan
+            ) {
+                isEndSeedPickerPresented = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var customTabContent: some View {
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(CustomRuleStyle.allCases) { style in
+                    Button(style.rawValue) {
+                        customRuleStyle = style
+                        if style == .aiClusters && libraryVM.audioMuseClusters.isEmpty {
+                            Task { await libraryVM.loadAudioMuseClusters() }
                         }
                     }
-                    .frame(height: 36)
-
-                    TextField("Optional custom mood (e.g. rainy, acoustic, road trip)", text: $customMoodPrompt)
-                        .font(.caption)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(Color.white.opacity(0.07))
-                        .cornerRadius(10)
                 }
-            }
-
-            // AudioMuse-AI Mode & Sonic Controls
-            if selectedStrategy == .audioMuseMix {
-                audioMuseControlsSection
-            }
-
-            // Seed Track Selectors
-            seedPickersSection
-
-            // Music Types / Genres
-            VStack(alignment: .leading, spacing: 8) {
+            } label: {
                 HStack {
-                    Text("Music Types")
-                        .font(.subheadline.weight(.semibold))
-                    if !selectedGenres.isEmpty {
-                        Text("(\(selectedGenres.count) selected)")
-                            .font(.caption)
-                            .foregroundColor(.pink)
-                    }
-                    Spacer()
-                    if !libraryVM.genres.isEmpty {
-                        Button("Browse All") {
-                            isGenrePickerPresented = true
-                        }
-                        .font(.caption.weight(.semibold))
+                    Image(systemName: customRuleStyle.strategy.iconName)
                         .foregroundColor(.pink)
-                    }
-                }
-
-                if libraryVM.genres.isEmpty {
-                    Text("Connect Navidrome to load genres, or generate across all tracks.")
-                        .font(.caption)
+                    Text(customRuleStyle.rawValue)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
                         .foregroundColor(.secondary)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 8) {
-                            ForEach(libraryVM.genres.prefix(14)) { genre in
-                                let active = selectedGenres.contains(genre.name)
-                                Button(action: {
-                                    if active {
-                                        selectedGenres.remove(genre.name)
-                                    } else {
-                                        selectedGenres.insert(genre.name)
-                                    }
-                                }) {
-                                    Text(genre.name)
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(active ? Color.pink : Color.white.opacity(0.09))
-                                        .foregroundColor(.white)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .frame(height: 34)
                 }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.08))
+                .foregroundColor(.primary)
+                .cornerRadius(10)
             }
 
-            // Era & Track Count Controls
-            HStack(spacing: 10) {
+            if customRuleStyle != .aiClusters {
                 Menu {
                     ForEach(EraFilter.allCases) { era in
                         Button(era.rawValue) { selectedEra = era }
@@ -328,248 +378,78 @@ public struct AutoPlaylistView: View {
                     .foregroundColor(.primary)
                     .cornerRadius(10)
                 }
-
-                Menu {
-                    ForEach([15, 25, 40, 60], id: \.self) { count in
-                        Button("\(count) tracks") { targetCount = count }
-                    }
-                } label: {
-                    HStack {
-                        Image(systemName: "music.note")
-                            .foregroundColor(.pink)
-                        Text("\(targetCount) tracks")
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color.white.opacity(0.08))
-                    .foregroundColor(.primary)
-                    .cornerRadius(10)
-                }
-            }
-
-            // Generate Button & Feedback
-            VStack(alignment: .leading, spacing: 8) {
-                Button(action: generateMix) {
-                    HStack(spacing: 8) {
-                        if libraryVM.isGeneratingPlaylist {
-                            ProgressView().tint(.white)
-                        } else {
-                            Image(systemName: "wand.and.stars")
-                        }
-                        Text(libraryVM.isGeneratingPlaylist ? "Curating Mix..." : "Generate Auto Playlist")
-                            .fontWeight(.bold)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(
-                        LinearGradient(
-                            colors: [Color.pink, Color.purple],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .foregroundColor(.white)
-                    .cornerRadius(12)
-                }
-                .disabled(libraryVM.isGeneratingPlaylist)
-
-                if let err = libraryVM.errorMessage, !err.isEmpty, selectedStrategy == .audioMuseMix {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                }
             }
         }
-        .padding(16)
-        .background(Color.white.opacity(0.05))
-        .cornerRadius(16)
-        .padding(.horizontal)
-    }
 
-    @ViewBuilder
-    private var seedPickersSection: some View {
-        if selectedStrategy == .songRadio || selectedStrategy == .musicBrainzMix || (selectedStrategy == .audioMuseMix && (audioMuseMode == .similarTracks || audioMuseMode == .sonicPath)) {
-            HStack(spacing: 10) {
-                Image(systemName: "music.quarternote.3")
-                    .foregroundColor(.pink)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(selectedStrategy == .audioMuseMix && audioMuseMode == .sonicPath
-                         ? (customSeedSong != nil ? "Start Track" : "Start Track (Now Playing)")
-                         : (customSeedSong != nil ? "Seed Track" : "Seed Track (Now Playing)"))
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Text(activeSeedSong.map { "\($0.title) — \($0.artist)" } ?? "Tap to pick a seed song")
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                }
+        if customRuleStyle == .aiClusters {
+            HStack {
+                Text(libraryVM.audioMuseClusters.isEmpty ? "No AudioMuse clusters loaded" : "\(libraryVM.audioMuseClusters.count) AI clusters")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
                 Spacer()
-                Button(activeSeedSong == nil ? "Pick" : "Change") {
-                    isSeedPickerPresented = true
+                Button(libraryVM.isLoadingAudioMuseClusters ? "Loading..." : "Refresh") {
+                    Task { await libraryVM.loadAudioMuseClusters() }
                 }
-                .font(.caption.weight(.bold))
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.pink)
+                .disabled(libraryVM.isLoadingAudioMuseClusters)
+            }
+
+            if !libraryVM.audioMuseClusters.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(libraryVM.audioMuseClusters) { cluster in
+                            let picked = (selectedCluster?.id ?? libraryVM.audioMuseClusters.first?.id) == cluster.id
+                            Button(action: { selectedCluster = cluster }) {
+                                Text("\(cluster.name) (\(cluster.tracks.count))")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(picked ? Color.pink : Color.white.opacity(0.09))
+                                    .foregroundColor(.white)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(height: 34)
+            }
+        } else if !libraryVM.genres.isEmpty {
+            HStack {
+                Text(selectedGenres.isEmpty ? "Genres (Optional)" : "\(selectedGenres.count) Genres Selected")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(selectedGenres.isEmpty ? .secondary : .pink)
+                Spacer()
+                Button("Pick Genres") {
+                    isGenrePickerPresented = true
+                }
+                .font(.caption.weight(.semibold))
                 .foregroundColor(.pink)
             }
-            .padding(10)
-            .background(Color.white.opacity(0.06))
-            .cornerRadius(10)
-        }
-
-        if selectedStrategy == .audioMuseMix && audioMuseMode == .sonicPath {
-            HStack(spacing: 10) {
-                Image(systemName: "flag.checkered")
-                    .foregroundColor(.cyan)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Destination End Track")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Text(customEndSeedSong.map { "\($0.title) — \($0.artist)" } ?? "Tap to pick destination track")
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                }
-                Spacer()
-                Button(customEndSeedSong == nil ? "Pick" : "Change") {
-                    isEndSeedPickerPresented = true
-                }
-                .font(.caption.weight(.bold))
-                .foregroundColor(.cyan)
-            }
-            .padding(10)
-            .background(Color.white.opacity(0.06))
-            .cornerRadius(10)
         }
     }
 
-    @ViewBuilder
-    private var audioMuseControlsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("AudioMuse-AI Mode")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if integrations.isAudioMuseDirectConfigured {
-                    Text("Server Ready")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.green.opacity(0.2))
-                        .foregroundColor(.green)
-                        .clipShape(Capsule())
-                } else if integrations.audioMuseOpenSubsonicEnabled {
-                    Text("OpenSubsonic")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.cyan.opacity(0.2))
-                        .foregroundColor(.cyan)
-                        .clipShape(Capsule())
-                }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 8) {
-                    ForEach(AudioMuseMode.allCases) { mode in
-                        let selected = (audioMuseMode == mode)
-                        Button(action: {
-                            audioMuseMode = mode
-                            if mode == .clusters && libraryVM.audioMuseClusters.isEmpty {
-                                Task { await libraryVM.loadAudioMuseClusters() }
-                            }
-                        }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: mode.iconName)
-                                    .font(.caption.weight(.bold))
-                                Text(mode.rawValue)
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(selected ? Color.pink : Color.white.opacity(0.09))
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .frame(height: 36)
-
-            Text(audioMuseMode.subtitle)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-
-            if audioMuseMode == .clapPrompt {
-                TextField("Describe vibe (e.g. warm analog synth, late night jazz)", text: $audioMusePrompt)
-                    .font(.caption)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color.white.opacity(0.07))
-                    .cornerRadius(10)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 6) {
-                        ForEach(["upbeat workout energy", "late night analog synth", "warm acoustic coffeehouse", "dreamy shoegaze chill"], id: \.self) { chip in
-                            Button(chip) {
-                                audioMusePrompt = chip
-                            }
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.08))
-                            .foregroundColor(.white.opacity(0.85))
-                            .clipShape(Capsule())
-                        }
-                    }
-                }
-                .frame(height: 28)
-            }
-
-            if audioMuseMode == .clusters {
-                HStack {
-                    Text(libraryVM.audioMuseClusters.isEmpty ? "No clusters loaded" : "\(libraryVM.audioMuseClusters.count) AI clusters")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Button(libraryVM.isLoadingAudioMuseClusters ? "Loading..." : "Refresh") {
-                        Task { await libraryVM.loadAudioMuseClusters() }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.pink)
-                    .disabled(libraryVM.isLoadingAudioMuseClusters)
-                }
-
-                if !libraryVM.audioMuseClusters.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 8) {
-                            ForEach(libraryVM.audioMuseClusters) { cluster in
-                                let picked = (selectedCluster?.id ?? libraryVM.audioMuseClusters.first?.id) == cluster.id
-                                Button(action: { selectedCluster = cluster }) {
-                                    Text("\(cluster.name) (\(cluster.tracks.count))")
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(picked ? Color.pink : Color.white.opacity(0.09))
-                                        .foregroundColor(.white)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .frame(height: 34)
-                }
-            }
-
-            if !integrations.isAudioMuseDirectConfigured && (audioMuseMode == .clapPrompt || audioMuseMode == .clusters) {
-                Text("Tip: Add your AudioMuse-AI server URL in Settings -> AudioMuse-AI for CLAP search and Clusters.")
+    private func seedRow(label: String, song: Song?, accent: Color, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "music.quarternote.3")
+                .foregroundColor(accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
                     .font(.caption2)
-                    .foregroundColor(.orange)
+                    .foregroundColor(.secondary)
+                Text(song.map { "\($0.title) — \($0.artist)" } ?? "Tap to choose a song")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
             }
+            Spacer()
+            Button(song == nil ? "Pick" : "Change", action: action)
+                .font(.caption.weight(.bold))
+                .foregroundColor(accent)
         }
+        .padding(10)
+        .background(Color.white.opacity(0.06))
+        .cornerRadius(10)
     }
 
     // MARK: - Generated Preview
@@ -599,6 +479,7 @@ public struct AutoPlaylistView: View {
 
             HStack(spacing: 8) {
                 Button(action: {
+                    HapticFeedback.playPause()
                     if let first = libraryVM.generatedPlaylistSongs.first {
                         playerVM.playTrack(first, queue: libraryVM.generatedPlaylistSongs, index: 0)
                     }
@@ -613,6 +494,7 @@ public struct AutoPlaylistView: View {
                 }
 
                 Button(action: {
+                    HapticFeedback.tap()
                     playerVM.playShuffled(libraryVM.generatedPlaylistSongs)
                 }) {
                     Label("Shuffle", systemImage: "shuffle")
@@ -625,6 +507,7 @@ public struct AutoPlaylistView: View {
                 }
 
                 Button(action: {
+                    HapticFeedback.tap()
                     playerVM.playOnJukebox(libraryVM.generatedPlaylistSongs, startIndex: 0)
                 }) {
                     Image(systemName: "hifispeaker.2.fill")
@@ -668,7 +551,8 @@ public struct AutoPlaylistView: View {
                             },
                             onStartRadio: { seed in
                                 customSeedSong = seed
-                                selectedStrategy = .songRadio
+                                creatorTab = .radio
+                                useSonicPathBridge = false
                                 Task {
                                     _ = await libraryVM.generateSongRadio(seedSong: seed, size: targetCount)
                                 }
@@ -691,50 +575,66 @@ public struct AutoPlaylistView: View {
     }
 
     private func generateMix() {
+        HapticFeedback.tap()
         saveFeedback = nil
         libraryVM.errorMessage = nil
-        let genresArray = Array(selectedGenres)
-        let activePromptRaw = (selectedStrategy == .audioMuseMix ? audioMusePrompt : customMoodPrompt)
-        let trimmedPrompt = activePromptRaw.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let genresArray = Array(selectedGenres)
+        let trimmedPrompt = moodPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let strategy: AutoPlaylistStrategy
+        var amMode: AudioMuseMode = .clapPrompt
         let baseTitle: String
-        if selectedStrategy == .vibeMix {
-            baseTitle = trimmedPrompt.isEmpty ? "\(selectedVibe.rawValue) Mix" : "\(selectedVibe.rawValue) • \(trimmedPrompt)"
-        } else if selectedStrategy == .audioMuseMix {
-            switch audioMuseMode {
-            case .clapPrompt:
-                baseTitle = trimmedPrompt.isEmpty ? "AudioMuse AI" : "AI • \(trimmedPrompt)"
-            case .similarTracks:
-                baseTitle = activeSeedSong.map { "Sonic • \($0.title)" } ?? "Sonic Similarity"
-            case .sonicPath:
+
+        switch creatorTab {
+        case .mood:
+            if integrations.isAudioMuseDirectConfigured && !trimmedPrompt.isEmpty {
+                strategy = .audioMuseMix
+                amMode = .clapPrompt
+                baseTitle = "AI • \(trimmedPrompt)"
+            } else {
+                strategy = .vibeMix
+                baseTitle = trimmedPrompt.isEmpty ? "\(selectedVibe.rawValue) Mix" : "\(selectedVibe.rawValue) • \(trimmedPrompt)"
+            }
+
+        case .radio:
+            if useSonicPathBridge {
+                strategy = .audioMuseMix
+                amMode = .sonicPath
                 if let s = activeSeedSong, let e = customEndSeedSong {
                     baseTitle = "\(s.title) -> \(e.title)"
                 } else {
-                    baseTitle = "AudioMuse Sonic Path"
+                    baseTitle = "Sonic Bridge"
                 }
-            case .clusters:
-                baseTitle = (selectedCluster ?? libraryVM.audioMuseClusters.first)?.name ?? "AudioMuse Cluster"
+            } else {
+                strategy = .songRadio
+                baseTitle = activeSeedSong.map { "\($0.title) Radio" } ?? "Song Radio"
             }
-        } else if !genresArray.isEmpty {
-            baseTitle = genresArray.prefix(2).joined(separator: " & ")
-        } else {
-            baseTitle = selectedStrategy.rawValue
+
+        case .custom:
+            strategy = customRuleStyle.strategy
+            if customRuleStyle == .aiClusters {
+                amMode = .clusters
+                baseTitle = (selectedCluster ?? libraryVM.audioMuseClusters.first)?.name ?? "AudioMuse Cluster"
+            } else if !genresArray.isEmpty {
+                baseTitle = genresArray.prefix(2).joined(separator: " & ")
+            } else {
+                baseTitle = customRuleStyle.rawValue
+            }
         }
 
-        let titleParts: [String] = [
-            baseTitle,
-            selectedEra == .all ? nil : selectedEra.rawValue
-        ].compactMap { $0 }
+        let (fromY, toY) = (creatorTab == .custom && customRuleStyle != .aiClusters) ? selectedEra.range : (nil, nil)
+        let eraLabel = (creatorTab == .custom && customRuleStyle != .aiClusters && selectedEra != .all) ? selectedEra.rawValue : nil
+        let titleParts = [baseTitle, eraLabel].compactMap { $0 }
         libraryVM.generatedPlaylistTitle = titleParts.joined(separator: " • ")
 
         Task {
-            let (fromY, toY) = selectedEra.range
             _ = await libraryVM.generateAutoPlaylist(
-                strategy: selectedStrategy,
-                vibe: selectedStrategy == .vibeMix ? selectedVibe : nil,
-                audioMuseMode: audioMuseMode,
+                strategy: strategy,
+                vibe: creatorTab == .mood ? selectedVibe : nil,
+                audioMuseMode: amMode,
                 customMoodPrompt: trimmedPrompt.isEmpty ? nil : trimmedPrompt,
-                selectedGenres: genresArray,
+                selectedGenres: creatorTab == .custom ? genresArray : [],
                 fromYear: fromY,
                 toYear: toY,
                 seedSong: activeSeedSong,
