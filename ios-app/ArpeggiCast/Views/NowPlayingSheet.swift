@@ -691,7 +691,6 @@ public struct NowPlayingSheet: View {
         switch playerVM.outputMode {
         case .local: return "airplayaudio"
         case .jukebox: return "hifispeaker.2.fill"
-        case .pcCast: return "desktopcomputer"
         }
     }
 }

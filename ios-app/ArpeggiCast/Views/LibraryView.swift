@@ -15,7 +15,7 @@ public struct LibraryView: View {
     }
 
     public var body: some View {
-        NavigationStack(path: $libraryVM.navigationPath) {
+        NavigationStack(path: $libraryVM.navigationDestinations) {
             ScrollView {
                 if isSearching {
                     librarySearchResultsView
@@ -25,13 +25,15 @@ public struct LibraryView: View {
             }
             .navigationTitle("Library")
             .searchable(text: $libraryVM.librarySearchQuery, prompt: "Search Artists, Albums, Songs")
-            .navigationDestination(for: Album.self) { album in
-                AlbumDetailView(album: album)
-                    .id(album.id)
-            }
-            .navigationDestination(for: Artist.self) { artist in
-                ArtistDetailView(artist: artist)
-                    .id(artist.id)
+            .navigationDestination(for: LibraryDestination.self) { dest in
+                switch dest {
+                case .album(let album):
+                    AlbumDetailView(album: album)
+                        .id("album-\(album.id)")
+                case .artist(let artist):
+                    ArtistDetailView(artist: artist)
+                        .id("artist-\(artist.id)")
+                }
             }
             .refreshable {
                 libraryVM.loadInitialData()

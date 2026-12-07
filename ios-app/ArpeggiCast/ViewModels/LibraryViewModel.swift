@@ -32,7 +32,7 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var librarySearchAlbums: [Album] = []
     @Published public var librarySearchArtists: [Artist] = []
     @Published public var isSearchingLibrary: Bool = false
-    @Published public var navigationPath = NavigationPath()
+    @Published public var navigationDestinations: [LibraryDestination] = []
 
     // Auto Mix
     @Published public var smartMixPresets: [SmartMixPreset] = []

@@ -565,6 +565,11 @@ public enum LibrarySearchScope: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
+public enum LibraryDestination: Hashable {
+    case artist(Artist)
+    case album(Album)
+}
+
 public enum DiagnosticCategory: String, CaseIterable, Identifiable {
     case info = "INFO"
     case network = "NET"

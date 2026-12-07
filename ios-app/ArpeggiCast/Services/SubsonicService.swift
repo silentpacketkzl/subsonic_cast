@@ -27,8 +27,6 @@ public enum SubsonicError: LocalizedError {
 public final class SubsonicService: ObservableObject {
     @Published public var serverUrl: String = ""
     @Published public var username: String = ""
-    @Published public var relayHost: String = "100.66.160.147"
-    @Published public var relayPort: Int = 8080
     public var password: String = ""
     public let clientName: String = "SubMusic-iOS"
     public let apiVersion: String = "1.16.1"
@@ -49,14 +47,6 @@ public final class SubsonicService: ObservableObject {
         self.serverUrl = UserDefaults.standard.string(forKey: "subsonic_server_url") ?? ""
         self.username = UserDefaults.standard.string(forKey: "subsonic_username") ?? ""
         self.password = UserDefaults.standard.string(forKey: "subsonic_password") ?? ""
-        let savedHost = UserDefaults.standard.string(forKey: "cast_relay_host") ?? ""
-        if !savedHost.isEmpty {
-            self.relayHost = savedHost
-        }
-        let savedPort = UserDefaults.standard.integer(forKey: "cast_relay_port")
-        if savedPort > 0 {
-            self.relayPort = savedPort
-        }
     }
 
     public func saveCredentials(serverUrl: String, username: String, password: String) {
@@ -69,13 +59,6 @@ public final class SubsonicService: ObservableObject {
         UserDefaults.standard.set(self.serverUrl, forKey: "subsonic_server_url")
         UserDefaults.standard.set(self.username, forKey: "subsonic_username")
         UserDefaults.standard.set(self.password, forKey: "subsonic_password")
-    }
-
-    public func saveRelayConfig(host: String, port: Int) {
-        self.relayHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.relayPort = port > 0 ? port : 8080
-        UserDefaults.standard.set(self.relayHost, forKey: "cast_relay_host")
-        UserDefaults.standard.set(self.relayPort, forKey: "cast_relay_port")
     }
 
     // MARK: - Auth & URL Building

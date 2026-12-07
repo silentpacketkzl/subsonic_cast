@@ -8,7 +8,6 @@ public struct MiniPlayerView: View {
         switch playerVM.outputMode {
         case .local: return Color.white.opacity(0.12)
         case .jukebox: return Color.green.opacity(0.55)
-        case .pcCast: return Color.cyan.opacity(0.5)
         }
     }
 
@@ -33,14 +32,6 @@ public struct MiniPlayerView: View {
                                     .font(.system(size: 12))
                                     .foregroundColor(.green)
                                     .lineLimit(1)
-                            } else if playerVM.isCasting {
-                                Image(systemName: "desktopcomputer")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(.cyan)
-                                Text("\(playerVM.activeDeviceName) • \(song.artist)")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.cyan)
-                                    .lineLimit(1)
                             } else {
                                 Text(song.artist)
                                     .font(.system(size: 12))
@@ -56,9 +47,9 @@ public struct MiniPlayerView: View {
                         HapticFeedback.tap(intensity: 0.55)
                         playerVM.isDevicePickerPresented = true
                     }) {
-                        Image(systemName: playerVM.isJukeboxMode ? "hifispeaker.2.fill" : (playerVM.isCasting ? "desktopcomputer" : "airplayaudio"))
+                        Image(systemName: playerVM.isJukeboxMode ? "hifispeaker.2.fill" : "airplayaudio")
                             .font(.system(size: 17))
-                            .foregroundColor(playerVM.isJukeboxMode ? .green : (playerVM.isCasting ? .cyan : .primary))
+                            .foregroundColor(playerVM.isJukeboxMode ? .green : .primary)
                             .padding(6)
                     }
 

@@ -11,8 +11,6 @@ public struct SettingsView: View {
     @State private var serverUrl: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
-    @State private var relayHost: String = ""
-    @State private var relayPort: String = "8080"
     @State private var pingStatus: String = ""
     @State private var isTesting: Bool = false
 
@@ -46,8 +44,6 @@ public struct SettingsView: View {
                 self.serverUrl = libraryVM.subsonicService.serverUrl
                 self.username = libraryVM.subsonicService.username
                 self.password = libraryVM.subsonicService.password
-                self.relayHost = libraryVM.subsonicService.relayHost
-                self.relayPort = String(libraryVM.subsonicService.relayPort)
             }
         }
     }
@@ -324,27 +320,7 @@ public struct SettingsView: View {
             }
         }
 
-        // 8. PC Speaker Relay
-        Section(
-            header: Text("PC Speaker Cast Relay (Optional)"),
-            footer: Text("Used only when casting to Windows/Mac speakers running server.js.")
-        ) {
-            TextField("Relay Host / IP", text: $relayHost)
-                .autocapitalization(.none)
-                .disableAutocorrection(true)
-
-            TextField("Relay Port (8080)", text: $relayPort)
-                .keyboardType(.numberPad)
-
-            HStack {
-                Text("Relay Connection")
-                Spacer()
-                Text(playerVM.castService.isConnected ? "Connected" : "Offline")
-                    .foregroundColor(playerVM.castService.isConnected ? .cyan : .secondary)
-            }
-        }
-
-        // 9. Diagnostics & Debug Logs
+        // 8. Diagnostics & Debug Logs
         Section(header: Text("Diagnostics")) {
             NavigationLink(destination: DiagnosticLogView()) {
                 HStack {
@@ -379,7 +355,7 @@ public struct SettingsView: View {
             HStack {
                 Text("Version")
                 Spacer()
-                Text("1.0")
+                Text(appVersionLabel)
                     .foregroundColor(.secondary)
             }
 
@@ -452,9 +428,14 @@ public struct SettingsView: View {
         }
     }
 
+    private var appVersionLabel: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
+        return "\(short) (\(build))"
+    }
+
     private func saveSettings() {
         libraryVM.subsonicService.saveCredentials(serverUrl: serverUrl, username: username, password: password)
-        libraryVM.subsonicService.saveRelayConfig(host: relayHost, port: Int(relayPort) ?? 8080)
         libraryVM.loadInitialData()
         playerVM.reconnectServicesAfterSettingsChange()
         pingStatus = "✓ Settings saved! Syncing library & Jukebox..."

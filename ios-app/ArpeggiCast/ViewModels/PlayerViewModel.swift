@@ -5,7 +5,6 @@ import SwiftUI
 public enum PlaybackOutputMode: String, Equatable {
     case local
     case jukebox
-    case pcCast
 }
 
 @MainActor
@@ -35,7 +34,6 @@ public final class PlayerViewModel: ObservableObject {
     public let subsonicService: SubsonicService
     public let libraryVM: LibraryViewModel
     public let localPlayer = AudioPlayerService()
-    public let castService = CastService()
     public let jukeboxService: JukeboxService
     public let colorExtractor = ArtworkColorExtractor()
 
@@ -51,12 +49,8 @@ public final class PlayerViewModel: ObservableObject {
         return outputMode == .jukebox
     }
 
-    public var isCasting: Bool {
-        return outputMode == .pcCast
-    }
-
     public var isRemoteOutput: Bool {
-        return outputMode != .local
+        return isJukeboxMode
     }
 
     public var activeQueue: [Song] {
@@ -78,7 +72,6 @@ public final class PlayerViewModel: ObservableObject {
         switch outputMode {
         case .local: return localPlayer.isPlaying
         case .jukebox: return jukeboxService.isPlaying
-        case .pcCast: return castService.remoteIsPlaying
         }
     }
 
@@ -86,7 +79,6 @@ public final class PlayerViewModel: ObservableObject {
         switch outputMode {
         case .local: return localPlayer.currentTime
         case .jukebox: return jukeboxService.position
-        case .pcCast: return castService.remoteCurrentTime
         }
     }
 
@@ -96,8 +88,6 @@ public final class PlayerViewModel: ObservableObject {
             return localPlayer.duration > 0 ? localPlayer.duration : (displayedSong?.duration ?? 0)
         case .jukebox:
             return jukeboxService.duration > 0 ? jukeboxService.duration : (displayedSong?.duration ?? 0)
-        case .pcCast:
-            return castService.remoteDuration > 0 ? castService.remoteDuration : (displayedSong?.duration ?? 0)
         }
     }
 
@@ -105,19 +95,13 @@ public final class PlayerViewModel: ObservableObject {
         switch outputMode {
         case .local: return localPlayer.volume
         case .jukebox: return jukeboxService.gain
-        case .pcCast: return castService.remoteVolume
         }
     }
 
     public var activeDeviceName: String {
         switch outputMode {
-        case .local:
-            return "This iPhone"
-        case .jukebox:
-            return "Navidrome Jukebox"
-        case .pcCast:
-            let dev = castService.devices.first(where: { $0.id == castService.activeDeviceId })
-            return dev?.name ?? "PC Speakers"
+        case .local: return "This iPhone"
+        case .jukebox: return "Navidrome Jukebox"
         }
     }
 
@@ -165,15 +149,6 @@ public final class PlayerViewModel: ObservableObject {
             guard let self = self, self.outputMode == .jukebox else { return }
             self.progressModel.currentTime = pos
             self.progressModel.duration = self.duration
-        }.store(in: &cancellables)
-
-        castService.objectWillChange.sink { [weak self] _ in
-            guard let self = self else { return }
-            if self.outputMode == .pcCast {
-                self.progressModel.currentTime = self.castService.remoteCurrentTime
-                self.progressModel.duration = self.castService.remoteDuration
-            }
-            self.objectWillChange.send()
         }.store(in: &cancellables)
 
         colorExtractor.objectWillChange.sink { [weak self] _ in
@@ -419,10 +394,6 @@ public final class PlayerViewModel: ObservableObject {
             playLocallyWithCache(song, startTime: 0)
         case .jukebox:
             jukeboxService.playQueue(resolvedQueue, startIndex: resolvedIndex, offsetSeconds: 0, autoStart: true)
-        case .pcCast:
-            var castSong = song
-            castSong.streamUrl = resolvedStreamURL(for: song)
-            castService.play(song: castSong, position: 0)
         }
     }
 
@@ -437,9 +408,6 @@ public final class PlayerViewModel: ObservableObject {
         guard !songs.isEmpty else { return }
         if outputMode == .local {
             localPlayer.pause()
-        } else if outputMode == .pcCast {
-            castService.pause()
-            castService.activeDeviceId = "local"
         }
         outputMode = .jukebox
         jukeboxService.setActiveMode(true)
@@ -457,12 +425,6 @@ public final class PlayerViewModel: ObservableObject {
             localPlayer.togglePlayPause()
         case .jukebox:
             jukeboxService.togglePlayPause()
-        case .pcCast:
-            if castService.remoteIsPlaying {
-                castService.pause()
-            } else {
-                castService.play(song: currentSong, position: currentTime)
-            }
         }
     }
 
@@ -473,8 +435,6 @@ public final class PlayerViewModel: ObservableObject {
             localPlayer.seek(to: seconds)
         case .jukebox:
             jukeboxService.seek(to: seconds)
-        case .pcCast:
-            castService.seek(to: seconds)
         }
     }
 
@@ -484,8 +444,6 @@ public final class PlayerViewModel: ObservableObject {
             localPlayer.setVolume(vol)
         case .jukebox:
             jukeboxService.setGain(vol)
-        case .pcCast:
-            castService.setVolume(vol)
         }
     }
 
@@ -649,14 +607,26 @@ public final class PlayerViewModel: ObservableObject {
         libraryVM.openLibrarySearch(query: query, scope: scope)
     }
 
-    public func navigateToArtist(for song: Song) {
+    private func prepareLibraryNavigation() {
+        inspectedSong = nil
         isNowPlayingSheetPresented = false
         selectedTab = 1
         libraryVM.librarySearchQuery = ""
+        if !libraryVM.navigationDestinations.isEmpty {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                libraryVM.navigationDestinations.removeAll()
+            }
+        }
+    }
+
+    public func navigateToArtist(for song: Song) {
+        prepareLibraryNavigation()
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            try? await Task.sleep(nanoseconds: 240_000_000)
+            try? await Task.sleep(nanoseconds: 320_000_000)
 
             var targetArtist: Artist? = nil
             var resolvedArtistId = song.artistId
@@ -680,13 +650,7 @@ public final class PlayerViewModel: ObservableObject {
             }
 
             if let artist = targetArtist {
-                if !self.libraryVM.navigationPath.isEmpty {
-                    self.libraryVM.navigationPath = NavigationPath()
-                    try? await Task.sleep(nanoseconds: 60_000_000)
-                }
-                var path = NavigationPath()
-                path.append(artist)
-                self.libraryVM.navigationPath = path
+                self.libraryVM.navigationDestinations = [.artist(artist)]
             } else {
                 self.libraryVM.openLibrarySearch(query: song.artist, scope: .artist)
             }
@@ -694,13 +658,11 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func navigateToAlbum(for song: Song) {
-        isNowPlayingSheetPresented = false
-        selectedTab = 1
-        libraryVM.librarySearchQuery = ""
+        prepareLibraryNavigation()
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            try? await Task.sleep(nanoseconds: 240_000_000)
+            try? await Task.sleep(nanoseconds: 320_000_000)
 
             var resolvedSong = song
             if (resolvedSong.albumId ?? "").isEmpty {
@@ -747,13 +709,7 @@ public final class PlayerViewModel: ObservableObject {
             }
 
             if let album = targetAlbum {
-                if !self.libraryVM.navigationPath.isEmpty {
-                    self.libraryVM.navigationPath = NavigationPath()
-                    try? await Task.sleep(nanoseconds: 60_000_000)
-                }
-                var path = NavigationPath()
-                path.append(album)
-                self.libraryVM.navigationPath = path
+                self.libraryVM.navigationDestinations = [.album(album)]
             } else if let albumTitle = resolvedSong.album, !albumTitle.isEmpty {
                 self.libraryVM.openLibrarySearch(query: albumTitle, scope: .album)
             } else {
@@ -835,40 +791,29 @@ public final class PlayerViewModel: ObservableObject {
             tier: isOriginal ? sourceTier : .enhanced
         ))
 
-        if isCasting {
-            nodes.append(SignalPathNode(
-                id: "cast-out",
-                stage: "OUTPUT",
-                title: activeDeviceName,
-                detail: "WebSocket Audio Relay",
-                iconName: "desktopcomputer",
-                tier: .high
-            ))
-        } else {
-            nodes.append(SignalPathNode(
-                id: "ios-dsp",
-                stage: "AUDIO ENGINE",
-                title: "iOS CoreAudio / AVAudioSession",
-                detail: "24/32-bit float mixer • Output gain \(Int((localPlayer.volume * 100).rounded()))%",
-                iconName: "waveform.path.ecg",
-                tier: isOriginal ? sourceTier : .enhanced
-            ))
-            nodes.append(SignalPathNode(
-                id: "ios-out",
-                stage: "OUTPUT",
-                title: "iPhone / AirPlay / Bluetooth",
-                detail: "iOS System Audio Route",
-                iconName: "headphones",
-                tier: isOriginal ? sourceTier : .enhanced
-            ))
-        }
+        nodes.append(SignalPathNode(
+            id: "ios-dsp",
+            stage: "AUDIO ENGINE",
+            title: "iOS CoreAudio / AVAudioSession",
+            detail: "24/32-bit float mixer • Output gain \(Int((localPlayer.volume * 100).rounded()))%",
+            iconName: "waveform.path.ecg",
+            tier: isOriginal ? sourceTier : .enhanced
+        ))
+        nodes.append(SignalPathNode(
+            id: "ios-out",
+            stage: "OUTPUT",
+            title: "iPhone / AirPlay / Bluetooth",
+            detail: "iOS System Audio Route",
+            iconName: "headphones",
+            tier: isOriginal ? sourceTier : .enhanced
+        ))
 
         return nodes
     }
 
     // MARK: - Output Selection & Handoff
 
-    public func selectOutputMode(_ target: PlaybackOutputMode, castDevice: CastDevice? = nil) {
+    public func selectOutputMode(_ target: PlaybackOutputMode) {
         let pos = currentTime
         let wasPlaying = isPlaying
         let activeSong = displayedSong
@@ -882,9 +827,6 @@ public final class PlayerViewModel: ObservableObject {
                     self.queue = jukeboxService.queue
                     self.queueIndex = max(0, min(jukeboxService.currentIndex, queue.count - 1))
                 }
-            } else if outputMode == .pcCast {
-                castService.pause()
-                castService.activeDeviceId = "local"
             }
             outputMode = .local
             if let song = activeSong {
@@ -899,9 +841,6 @@ public final class PlayerViewModel: ObservableObject {
         case .jukebox:
             if outputMode == .local {
                 localPlayer.pause()
-            } else if outputMode == .pcCast {
-                castService.pause()
-                castService.activeDeviceId = "local"
             }
             outputMode = .jukebox
             jukeboxService.setActiveMode(true)
@@ -915,32 +854,10 @@ public final class PlayerViewModel: ObservableObject {
             } else {
                 jukeboxService.refreshFullState()
             }
-
-        case .pcCast:
-            guard let device = castDevice else { return }
-            if outputMode == .local {
-                localPlayer.pause()
-            } else if outputMode == .jukebox {
-                jukeboxService.stop()
-                jukeboxService.setActiveMode(false)
-            }
-            outputMode = .pcCast
-            castService.selectDevice(device, currentSong: activeSong, currentPosition: pos, isPlaying: wasPlaying)
-        }
-    }
-
-    public func selectDevice(_ device: CastDevice) {
-        if device.id == "local" {
-            selectOutputMode(.local)
-        } else if device.isJukebox {
-            selectOutputMode(.jukebox)
-        } else {
-            selectOutputMode(.pcCast, castDevice: device)
         }
     }
 
     public func reconnectServicesAfterSettingsChange() {
         jukeboxService.startMonitoring()
-        castService.connectToRelay(host: subsonicService.relayHost, port: subsonicService.relayPort)
     }
 }

@@ -153,55 +153,6 @@ public struct DevicePickerSheet: View {
                         .padding(.vertical, 4)
                     }
                 }
-
-                // Section 3: PC Speaker WebSocket Cast
-                let remoteCastDevices = playerVM.castService.devices.filter { $0.id != "local" }
-                Section(
-                    header: Text("PC Speakers (WebSocket Cast)"),
-                    footer: Text("Streams to your Windows/Mac receiver running server.js on the local network.")
-                ) {
-                    if remoteCastDevices.isEmpty {
-                        HStack(spacing: 12) {
-                            Image(systemName: "wifi.slash")
-                                .foregroundColor(.secondary)
-                            Text("No PC Speaker receiver detected on relay")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
-                    } else {
-                        ForEach(remoteCastDevices) { device in
-                            let isCurrent = playerVM.outputMode == .pcCast && playerVM.castService.activeDeviceId == device.id
-                            Button(action: {
-                                playerVM.selectOutputMode(.pcCast, castDevice: device)
-                                dismiss()
-                            }) {
-                                HStack(spacing: 14) {
-                                    Image(systemName: "desktopcomputer")
-                                        .font(.system(size: 20))
-                                        .foregroundColor(isCurrent ? .cyan : .primary)
-                                        .frame(width: 36, height: 36)
-                                        .background(isCurrent ? Color.cyan.opacity(0.18) : Color.gray.opacity(0.15))
-                                        .cornerRadius(8)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(device.name)
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundColor(isCurrent ? .cyan : .primary)
-                                        Text("WebSocket Speaker Relay")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-
-                                    Spacer()
-
-                                    if isCurrent {
-                                        activeBadge(color: .cyan)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Audio Output")
