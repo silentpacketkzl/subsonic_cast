@@ -42,6 +42,7 @@ public final class AudioPlayerService: ObservableObject {
     private var prefetchTask: Task<Void, Never>?
     private var queuedItemSongMap: [ObjectIdentifier: Song] = [:]
     private var activeQueueSongs: [Song] = []
+    private var currentItemIsLocalFile: Bool = false
 
     private let memorySession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -159,6 +160,7 @@ public final class AudioPlayerService: ObservableObject {
         player.actionAtItemEnd = .advance
         player.volume = volume
         self.queuePlayer = player
+        self.currentItemIsLocalFile = url.isFileURL
         self.currentTime = startTime
         self.duration = song.duration
         self.isGaplessArmed = false
@@ -188,6 +190,7 @@ public final class AudioPlayerService: ObservableObject {
                 if let nextSong = self.queuedItemSongMap[ObjectIdentifier(newItem)],
                    nextSong.id != self.currentSong?.id {
                     self.currentSong = nextSong
+                    self.currentItemIsLocalFile = (newItem.asset as? AVURLAsset)?.url.isFileURL ?? false
                     self.currentTime = 0
                     self.duration = nextSong.duration
                     self.loadArtworkIfNeeded(for: nextSong)
@@ -201,16 +204,10 @@ public final class AudioPlayerService: ObservableObject {
         let interval = CMTime(seconds: 0.25, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
         self.timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self = self else { return }
-            let secs = time.seconds
-            if !secs.isNaN && !secs.isInfinite {
-                self.currentTime = secs
-            }
-            if let itemDuration = self.queuePlayer?.currentItem?.duration.seconds,
-               !itemDuration.isNaN && !itemDuration.isInfinite && itemDuration > 0 {
-                self.duration = itemDuration
-            } else if let s = self.currentSong {
-                self.duration = s.duration
-            }
+            let rawSecs = time.seconds
+            let secs = (!rawSecs.isNaN && !rawSecs.isInfinite && rawSecs >= 0) ? rawSecs : self.currentTime
+            self.currentTime = secs
+            self.duration = self.resolvedPlaybackDuration(currentTime: secs)
             self.updateNowPlayingInfo()
         }
 
@@ -225,6 +222,29 @@ public final class AudioPlayerService: ObservableObject {
 
         // Start pre-fetching next 1-2 tracks into memory ring buffer for gapless playback
         prefetchUpcoming(Array(upcoming.prefix(ringCapacity)))
+    }
+
+    private func resolvedPlaybackDuration(currentTime secs: Double) -> Double {
+        let metaDuration = currentSong?.duration ?? 0
+        var best = metaDuration
+
+        if let item = queuePlayer?.currentItem, item.status == .readyToPlay {
+            let itemDuration = item.duration.seconds
+            if !itemDuration.isNaN && !itemDuration.isInfinite && itemDuration > 0 {
+                if currentItemIsLocalFile || metaDuration <= 0 {
+                    best = itemDuration
+                } else if itemDuration > metaDuration || abs(itemDuration - metaDuration) <= 3.0 {
+                    // For remote/transcoded streams, ignore underestimated header durations
+                    best = itemDuration
+                }
+            }
+        }
+
+        // Prevent the scrubber from pinning at 100% while audio is still actively playing
+        if best > 0 && secs >= best - 0.1 {
+            best = secs + 0.5
+        }
+        return best
     }
 
     public func updateUpcomingPrefetch(_ upcoming: [(song: Song, url: URL)]) {

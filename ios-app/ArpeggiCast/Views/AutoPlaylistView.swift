@@ -174,6 +174,15 @@ public struct AutoPlaylistView: View {
             HStack {
                 Text("Create Playlist")
                     .font(.title3.bold())
+                if integrations.isAudioMuseDirectConfigured {
+                    Text("AudioMuse AI")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.green.opacity(0.2))
+                        .foregroundColor(.green)
+                        .clipShape(Capsule())
+                }
                 Spacer()
                 Menu {
                     ForEach([15, 25, 40, 60], id: \.self) { count in
@@ -460,7 +469,11 @@ public struct AutoPlaylistView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(libraryVM.generatedPlaylistTitle)
                         .font(.title3.bold())
-                    Text("\(libraryVM.generatedPlaylistSongs.count) tracks • \(generatedTotalDuration)")
+                    Text(
+                        libraryVM.lastMixSourceBadge.isEmpty
+                            ? "\(libraryVM.generatedPlaylistSongs.count) tracks • \(generatedTotalDuration)"
+                            : "\(libraryVM.generatedPlaylistSongs.count) tracks • \(generatedTotalDuration) • \(libraryVM.lastMixSourceBadge)"
+                    )
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

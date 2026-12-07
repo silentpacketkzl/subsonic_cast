@@ -38,6 +38,7 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var smartMixPresets: [SmartMixPreset] = []
     @Published public var generatedPlaylistSongs: [Song] = []
     @Published public var generatedPlaylistTitle: String = "Custom Smart Mix"
+    @Published public var lastMixSourceBadge: String = ""
     @Published public var isGeneratingPlaylist: Bool = false
     @Published public var audioMuseClusters: [AudioMuseClusterPlaylist] = []
     @Published public var isLoadingAudioMuseClusters: Bool = false
@@ -568,14 +569,28 @@ public final class LibraryViewModel: ObservableObject {
         size: Int = 25
     ) async -> [Song] {
         isGeneratingPlaylist = true
+        lastMixSourceBadge = ""
         defer { isGeneratingPlaylist = false }
 
         var scoredPool: [(song: Song, weight: Double)] = []
+        var sourceLabel = ""
 
         func addCandidates(_ songs: [Song], baseWeight: Double) {
             for s in songs {
                 scoredPool.append((s, baseWeight))
             }
+        }
+
+        func isAllowed(_ song: Song, for vibe: DynamicVibe) -> Bool {
+            let gLower = (song.genre ?? "").lowercased()
+            if vibe.excludedGenreKeywords.contains(where: { gLower.contains($0) }) {
+                return false
+            }
+            let titleHay = "\(song.title) \(song.album ?? "")".lowercased()
+            if vibe.excludedTitleKeywords.contains(where: { titleHay.contains($0) }) {
+                return false
+            }
+            return true
         }
 
         do {
@@ -588,10 +603,26 @@ public final class LibraryViewModel: ObservableObject {
                     .map(String.init)
                     .filter { $0.count >= 3 }
 
+                // 1. Primary: AudioMuse-AI CLAP semantic search (high weight so sonic results lead!)
+                var clapMatched: [Song] = []
+                if ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
+                    let amQuery = customTerms.isEmpty
+                        ? activeVibe.clapPrompt
+                        : "\(activeVibe.clapPrompt) \(customMoodPrompt ?? "")"
+                    let hits = await ExternalIntegrationsService.shared.clapSearchAudioMuse(query: amQuery, limit: max(size * 2, 35))
+                    let resolved = await resolveAudioMuseHits(hits, limit: max(size * 2, 35))
+                    clapMatched = resolved.filter { isAllowed($0, for: activeVibe) }
+                    for (idx, s) in clapMatched.enumerated() {
+                        scoredPool.append((s, 4.6 - Double(idx) * 0.04))
+                    }
+                    if !clapMatched.isEmpty {
+                        sourceLabel = "AudioMuse-AI CLAP"
+                    }
+                }
+
+                // 2. Match Navidrome genres + local catalog if needed (or to provide sonic seeds)
                 let keywords = activeVibe.genreKeywords + customTerms
                 let excluded = activeVibe.excludedGenreKeywords
-
-                // Match library genres against vibe keywords + user-selected genres
                 let matchedLibraryGenres = genres.map { $0.name }.filter { gName in
                     let lower = gName.lowercased()
                     if excluded.contains(where: { lower.contains($0) }) { return false }
@@ -599,80 +630,102 @@ public final class LibraryViewModel: ObservableObject {
                            selectedGenres.contains(where: { $0.caseInsensitiveCompare(gName) == .orderedSame })
                 }
 
-                // 1. Concurrent fetch from matched Navidrome genres
-                if !matchedLibraryGenres.isEmpty {
-                    let perGenre = max(14, (size * 2) / max(1, matchedLibraryGenres.count))
-                    await withTaskGroup(of: [Song].self) { group in
-                        for genre in matchedLibraryGenres.prefix(6) {
-                            group.addTask { [subsonicService] in
-                                (try? await subsonicService.getSongsByGenre(genre: genre, count: perGenre)) ?? []
+                var vibeSeeds: [Song] = Array(clapMatched.prefix(3))
+
+                if clapMatched.count < size {
+                    if !matchedLibraryGenres.isEmpty {
+                        let perGenre = max(14, (size * 2) / max(1, matchedLibraryGenres.count))
+                        await withTaskGroup(of: [Song].self) { group in
+                            for genre in matchedLibraryGenres.prefix(6) {
+                                group.addTask { [subsonicService] in
+                                    (try? await subsonicService.getSongsByGenre(genre: genre, count: perGenre)) ?? []
+                                }
+                            }
+                            for await batch in group {
+                                for s in batch where isAllowed(s, for: activeVibe) {
+                                    scoredPool.append((s, 2.2))
+                                    if vibeSeeds.count < 4 { vibeSeeds.append(s) }
+                                }
                             }
                         }
-                        for await batch in group {
-                            for s in batch {
-                                scoredPool.append((s, 1.9))
+                    }
+
+                    if !allSongs.isEmpty {
+                        let localHits = allSongs.filter { song in
+                            guard isAllowed(song, for: activeVibe) else { return false }
+                            let hay = "\(song.title) \(song.album ?? "") \(song.genre ?? "")".lowercased()
+                            return keywords.contains(where: { hay.contains($0) })
+                        }
+                        for s in localHits {
+                            scoredPool.append((s, 1.9))
+                            if vibeSeeds.count < 4 { vibeSeeds.append(s) }
+                        }
+                    }
+
+                    // 3. OpenSubsonic sonicSimilarity expansion (cassette-navidrome / Navidrome AudioMuse plugin)
+                    if ExternalIntegrationsService.shared.audioMuseOpenSubsonicEnabled,
+                       !vibeSeeds.isEmpty {
+                        var sonicCount = 0
+                        await withTaskGroup(of: [Song].self) { group in
+                            for seed in vibeSeeds.prefix(3) {
+                                group.addTask { [subsonicService] in
+                                    (try? await subsonicService.getSonicSimilarTracks(id: seed.id, count: 16)) ?? []
+                                }
+                            }
+                            for await batch in group {
+                                for (idx, s) in batch.enumerated() where isAllowed(s, for: activeVibe) {
+                                    scoredPool.append((s, 3.4 - Double(idx) * 0.03))
+                                    sonicCount += 1
+                                }
+                            }
+                        }
+                        if sonicCount > 0 {
+                            sourceLabel = sourceLabel.isEmpty ? "AudioMuse Sonic Similarity" : "\(sourceLabel) + Sonic"
+                        }
+                    }
+
+                    // 4. MusicBrainz tag artists & custom keyword search when pool is still small
+                    if scoredPool.count < size {
+                        let mbTags = customTerms.isEmpty ? activeVibe.musicBrainzTags : (customTerms + activeVibe.musicBrainzTags)
+                        let mbArtists = await ExternalIntegrationsService.shared.fetchMusicBrainzArtistsForTags(Array(mbTags.prefix(3)), limit: 10)
+                        await withTaskGroup(of: [Song].self) { group in
+                            for artistName in mbArtists.prefix(6) {
+                                group.addTask { [subsonicService] in
+                                    guard let found = try? await subsonicService.search(query: artistName) else { return [] }
+                                    return found.filter { $0.artist.localizedCaseInsensitiveContains(artistName) }.prefix(3).map { $0 }
+                                }
+                            }
+                            for await batch in group {
+                                addCandidates(batch.filter { isAllowed($0, for: activeVibe) }, baseWeight: 1.5)
+                            }
+                        }
+
+                        for term in customTerms.prefix(2) {
+                            if let found = try? await subsonicService.search(query: term) {
+                                addCandidates(found.filter { isAllowed($0, for: activeVibe) }, baseWeight: 1.8)
                             }
                         }
                     }
-                }
 
-                // 2. Match custom/vibe keywords in cached allSongs (title, album, genre)
-                if !allSongs.isEmpty {
-                    let localHits = allSongs.filter { song in
-                        let gLower = (song.genre ?? "").lowercased()
-                        if excluded.contains(where: { gLower.contains($0) }) { return false }
-                        let hay = "\(song.title) \(song.album ?? "") \(song.genre ?? "")".lowercased()
-                        return keywords.contains(where: { hay.contains($0) })
-                    }
-                    addCandidates(localHits, baseWeight: 1.7)
-                }
-
-                // 3. MusicBrainz tag artists matched against Navidrome
-                let mbTags = customTerms.isEmpty ? activeVibe.musicBrainzTags : (customTerms + activeVibe.musicBrainzTags)
-                let mbArtists = await ExternalIntegrationsService.shared.fetchMusicBrainzArtistsForTags(Array(mbTags.prefix(3)), limit: 10)
-                await withTaskGroup(of: [Song].self) { group in
-                    for artistName in mbArtists.prefix(6) {
-                        group.addTask { [subsonicService] in
-                            guard let found = try? await subsonicService.search(query: artistName) else { return [] }
-                            return found.filter { $0.artist.localizedCaseInsensitiveContains(artistName) }.prefix(3).map { $0 }
+                    // 5. Fallback fill ONLY if pool is still short
+                    if scoredPool.count < size {
+                        let rand = try await subsonicService.getRandomSongs(size: size * 2, genre: matchedLibraryGenres.first ?? selectedGenres.first, fromYear: fromYear, toYear: toYear)
+                        for s in rand where isAllowed(s, for: activeVibe) {
+                            var w = 0.85
+                            if activeVibe == .workout || activeVibe == .dance || activeVibe == .party {
+                                if s.duration >= 120 && s.duration <= 290 { w += 0.25 }
+                            } else if activeVibe == .relax || activeVibe == .midnight || activeVibe == .focus {
+                                if s.duration >= 180 { w += 0.2 }
+                            }
+                            scoredPool.append((s, w))
                         }
                     }
-                    for await batch in group {
-                        addCandidates(batch, baseWeight: 1.5)
-                    }
                 }
 
-                // 4. Custom keyword Navidrome search if user typed a custom vibe
-                for term in customTerms.prefix(2) {
-                    if let found = try? await subsonicService.search(query: term) {
-                        addCandidates(found, baseWeight: 1.8)
-                    }
-                }
-
-                // 4b. AudioMuse-AI CLAP sonic boost if server is configured
-                if ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
-                    let amQuery = customTerms.isEmpty
-                        ? "\(activeVibe.rawValue) \(activeVibe.subtitle)"
-                        : "\(activeVibe.rawValue) \(customMoodPrompt ?? "")"
-                    let hits = await ExternalIntegrationsService.shared.clapSearchAudioMuse(query: amQuery, limit: size)
-                    let resolved = await resolveAudioMuseHits(hits, limit: size)
-                    addCandidates(resolved, baseWeight: 2.3)
-                }
-
-                // 5. Fallback fill with random songs respecting excluded genres + tempo/duration heuristic
-                if scoredPool.count < size {
-                    let rand = try await subsonicService.getRandomSongs(size: size * 2, genre: selectedGenres.first, fromYear: fromYear, toYear: toYear)
-                    for s in rand {
-                        let gLower = (s.genre ?? "").lowercased()
-                        if excluded.contains(where: { gLower.contains($0) }) { continue }
-                        var w = 0.85
-                        if activeVibe == .workout || activeVibe == .dance || activeVibe == .party {
-                            if s.duration >= 120 && s.duration <= 300 { w += 0.25 }
-                        } else if activeVibe == .relax || activeVibe == .midnight || activeVibe == .focus {
-                            if s.duration >= 180 { w += 0.2 }
-                        }
-                        scoredPool.append((s, w))
-                    }
+                if sourceLabel.isEmpty {
+                    sourceLabel = ExternalIntegrationsService.shared.isAudioMuseDirectConfigured
+                        ? "Mood & Genre Rules (AudioMuse returned 0)"
+                        : "Mood & Genre Tags"
                 }
 
             case .genreBlend:
@@ -846,15 +899,22 @@ public final class LibraryViewModel: ObservableObject {
                     if ExternalIntegrationsService.shared.audioMuseOpenSubsonicEnabled,
                        let sonic = try? await subsonicService.getSonicSimilarTracks(id: seed.id, count: size),
                        !sonic.isEmpty {
-                        addCandidates(sonic, baseWeight: 2.4)
+                        addCandidates(sonic, baseWeight: 3.4)
+                        sourceLabel = "AudioMuse Sonic Similarity"
                     }
                     if ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
                         let hits = await ExternalIntegrationsService.shared.similarTracksAudioMuse(song: seed, limit: size)
                         let resolved = await resolveAudioMuseHits(hits, limit: size)
-                        addCandidates(resolved, baseWeight: 2.4)
+                        if !resolved.isEmpty {
+                            addCandidates(resolved, baseWeight: 3.6)
+                            sourceLabel = "AudioMuse-AI Sonic"
+                        }
                     }
                     if let sim = try? await subsonicService.getSimilarSongs2(id: seed.id, count: size) {
                         addCandidates(sim, baseWeight: 2.0)
+                    }
+                    if sourceLabel.isEmpty {
+                        sourceLabel = "Subsonic Radio"
                     }
                     if scoredPool.count < size / 2 {
                         let lfmTracks = await ExternalIntegrationsService.shared.fetchLastFmSimilarTrackTitles(song: seed, limit: 12)
@@ -899,6 +959,9 @@ public final class LibraryViewModel: ObservableObject {
                     for (idx, song) in resolved.enumerated() {
                         // Preserve top sonic relevance ordering gently
                         scoredPool.append((song, 3.0 - Double(idx) * 0.04))
+                    }
+                    if !resolved.isEmpty {
+                        sourceLabel = "AudioMuse-AI CLAP"
                     }
 
                     if scoredPool.isEmpty {
@@ -948,6 +1011,7 @@ public final class LibraryViewModel: ObservableObject {
                             let ordered = Array(pathSongs.prefix(size))
                             ingestStarredFlags(from: ordered)
                             self.generatedPlaylistSongs = ordered
+                            self.lastMixSourceBadge = "AudioMuse Sonic Path"
                             DiagnosticLogger.log(.info, "Generated AudioMuse Sonic Path (\(ordered.count) tracks)")
                             return ordered
                         } else {
@@ -964,6 +1028,9 @@ public final class LibraryViewModel: ObservableObject {
                     if let cluster = selectedCluster ?? audioMuseClusters.first {
                         let resolved = await resolveAudioMuseHits(cluster.tracks, limit: size)
                         addCandidates(resolved, baseWeight: 2.5)
+                        if !resolved.isEmpty {
+                            sourceLabel = "AudioMuse Clusters"
+                        }
                     } else {
                         self.errorMessage = ExternalIntegrationsService.shared.isAudioMuseDirectConfigured
                             ? "No AudioMuse-AI sonic clusters found."
@@ -990,7 +1057,8 @@ public final class LibraryViewModel: ObservableObject {
         let curated = curateAndBalance(scoredPool, seedSong: seedSong, limit: size)
         ingestStarredFlags(from: curated)
         self.generatedPlaylistSongs = curated
-        DiagnosticLogger.log(.info, "Generated '\(generatedPlaylistTitle)' (\(curated.count) tracks, strategy=\(strategy.rawValue))")
+        self.lastMixSourceBadge = sourceLabel.isEmpty ? strategy.rawValue : sourceLabel
+        DiagnosticLogger.log(.info, "Generated '\(generatedPlaylistTitle)' (\(curated.count) tracks, source=\(self.lastMixSourceBadge))")
         return curated
     }
 

@@ -221,13 +221,13 @@ public enum DynamicVibe: String, CaseIterable, Identifiable, Codable {
     public var genreKeywords: [String] {
         switch self {
         case .workout:
-            return ["rock", "hip-hop", "hip hop", "rap", "electronic", "edm", "dance", "pop", "metal", "punk", "trap", "house", "drum", "power", "workout", "techno"]
+            return ["workout", "fitness", "edm", "electronic", "dance", "techno", "house", "hip-hop", "hip hop", "rap", "trap", "drum and bass", "dubstep", "punk", "metal", "hard rock", "electro", "trance"]
         case .relax:
             return ["ambient", "acoustic", "folk", "chill", "jazz", "classical", "piano", "easy", "bossa", "soul", "soft", "ballad", "new age", "singer"]
         case .midnight:
             return ["synthwave", "dream pop", "r&b", "soul", "jazz", "trip-hop", "lo-fi", "lofi", "downtempo", "ambient", "indie", "shoegaze", "blues", "dark", "night"]
         case .dance:
-            return ["dance", "disco", "house", "edm", "electronic", "techno", "funk", "pop", "club", "synth-pop", "synthpop", "k-pop", "euro", "trance"]
+            return ["dance", "disco", "house", "edm", "electronic", "techno", "funk", "club", "synth-pop", "synthpop", "k-pop", "euro", "trance", "nu-disco"]
         case .chill:
             return ["lo-fi", "lofi", "chill", "indie", "r&b", "soul", "jazz", "reggae", "downtempo", "acoustic", "neo-soul", "bedroom"]
         case .travel:
@@ -235,7 +235,28 @@ public enum DynamicVibe: String, CaseIterable, Identifiable, Codable {
         case .focus:
             return ["instrumental", "classical", "piano", "soundtrack", "ambient", "post-rock", "lo-fi", "lofi", "jazz", "minimal", "score"]
         case .party:
-            return ["pop", "dance", "hip-hop", "hip hop", "rap", "latin", "reggaeton", "funk", "disco", "edm", "r&b", "rock", "party"]
+            return ["dance", "hip-hop", "hip hop", "rap", "latin", "reggaeton", "funk", "disco", "edm", "party", "club", "pop"]
+        }
+    }
+
+    public var clapPrompt: String {
+        switch self {
+        case .workout:
+            return "fast tempo high energy upbeat workout gym running cardio driving drums electronic hip hop rock pump"
+        case .relax:
+            return "calm gentle slow acoustic soothing warm peaceful ambient piano soft relaxing"
+        case .midnight:
+            return "late night moody atmospheric dark synthwave smooth nocturnal downtempo midnight"
+        case .dance:
+            return "upbeat groovy four on the floor dance club disco house electronic rhythm"
+        case .chill:
+            return "laid back chill mellow smooth lo-fi warm easy groove relaxed"
+        case .travel:
+            return "uplifting anthemic driving road trip feel good melodic indie rock synth"
+        case .focus:
+            return "steady instrumental ambient minimal concentration study focus no harsh vocals"
+        case .party:
+            return "upbeat festive energetic crowd pleaser dance pop hip hop party groove"
         }
     }
 
@@ -255,9 +276,20 @@ public enum DynamicVibe: String, CaseIterable, Identifiable, Codable {
     public var excludedGenreKeywords: [String] {
         switch self {
         case .relax, .focus, .chill:
-            return ["metal", "death", "grind", "hardcore", "punk", "thrash"]
+            return ["metal", "death", "grind", "hardcore", "punk", "thrash", "dubstep", "hardstyle"]
         case .workout, .party, .dance:
-            return ["meditation", "sleep", "lullaby", "spoken"]
+            return ["meditation", "sleep", "lullaby", "spoken", "ballad", "ambient", "classical", "piano", "acoustic", "chill", "lo-fi", "lofi", "downtempo", "slow", "bossa", "new age", "folk", "easy listening", "jazz", "blues", "soundtrack"]
+        default:
+            return []
+        }
+    }
+
+    public var excludedTitleKeywords: [String] {
+        switch self {
+        case .workout, .party, .dance:
+            return ["acoustic", "ballad", "lullaby", "slowed", "slow version", "piano version", "unplugged", "stripped", "ambient", "sleep", "meditation", "interlude", "intro", "outro"]
+        case .relax, .focus, .chill:
+            return ["heavy", "screamo", "earrape"]
         default:
             return []
         }

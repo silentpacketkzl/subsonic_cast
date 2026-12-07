@@ -656,14 +656,24 @@ public final class PlayerViewModel: ObservableObject {
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            try? await Task.sleep(nanoseconds: 80_000_000)
+            try? await Task.sleep(nanoseconds: 240_000_000)
 
             var targetArtist: Artist? = nil
-            if let artistId = song.artistId, !artistId.isEmpty {
+            var resolvedArtistId = song.artistId
+            if (resolvedArtistId ?? "").isEmpty,
+               let cachedSong = self.libraryVM.allSongs.first(where: { $0.id == song.id }),
+               let cachedId = cachedSong.artistId, !cachedId.isEmpty {
+                resolvedArtistId = cachedId
+            }
+
+            if let artistId = resolvedArtistId, !artistId.isEmpty {
                 targetArtist = self.libraryVM.artists.first(where: { $0.id == artistId })
                     ?? Artist(id: artistId, name: song.artist, coverArt: song.coverArt)
             } else if let localMatch = self.libraryVM.artists.first(where: { $0.name.caseInsensitiveCompare(song.artist) == .orderedSame }) {
                 targetArtist = localMatch
+            } else if let fetched = try? await self.subsonicService.getSong(songId: song.id),
+                      let aid = fetched.artistId, !aid.isEmpty {
+                targetArtist = Artist(id: aid, name: fetched.artist, coverArt: fetched.coverArt ?? song.coverArt)
             } else if let searchRes = try? await self.subsonicService.searchAll(query: song.artist),
                       let matched = searchRes.artists.first(where: { $0.name.caseInsensitiveCompare(song.artist) == .orderedSame }) ?? searchRes.artists.first {
                 targetArtist = matched
@@ -672,7 +682,7 @@ public final class PlayerViewModel: ObservableObject {
             if let artist = targetArtist {
                 if !self.libraryVM.navigationPath.isEmpty {
                     self.libraryVM.navigationPath = NavigationPath()
-                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    try? await Task.sleep(nanoseconds: 60_000_000)
                 }
                 var path = NavigationPath()
                 path.append(artist)
@@ -690,43 +700,64 @@ public final class PlayerViewModel: ObservableObject {
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            try? await Task.sleep(nanoseconds: 80_000_000)
+            try? await Task.sleep(nanoseconds: 240_000_000)
+
+            var resolvedSong = song
+            if (resolvedSong.albumId ?? "").isEmpty {
+                if let cached = self.libraryVM.allSongs.first(where: { $0.id == song.id }),
+                   let cid = cached.albumId, !cid.isEmpty {
+                    resolvedSong = cached
+                } else if let fetched = try? await self.subsonicService.getSong(songId: song.id) {
+                    resolvedSong = fetched
+                }
+            }
 
             var targetAlbum: Album? = nil
-            if let albumId = song.albumId, !albumId.isEmpty {
+            if let albumId = resolvedSong.albumId, !albumId.isEmpty {
                 targetAlbum = self.libraryVM.albums.first(where: { $0.id == albumId })
                     ?? self.libraryVM.newestAlbums.first(where: { $0.id == albumId })
                     ?? self.libraryVM.frequentAlbums.first(where: { $0.id == albumId })
+                    ?? self.libraryVM.starredAlbums.first(where: { $0.id == albumId })
                     ?? Album(
                         id: albumId,
-                        title: song.album ?? "Album",
-                        artist: song.artist,
-                        artistId: song.artistId,
-                        coverArt: song.coverArt,
-                        year: song.year,
-                        genre: song.genre
+                        title: resolvedSong.album ?? "Album",
+                        artist: resolvedSong.artist,
+                        artistId: resolvedSong.artistId,
+                        coverArt: resolvedSong.coverArt,
+                        year: resolvedSong.year,
+                        genre: resolvedSong.genre
                     )
-            } else if let albumTitle = song.album, !albumTitle.isEmpty {
-                if let localMatch = (self.libraryVM.albums + self.libraryVM.newestAlbums).first(where: {
+            } else if let albumTitle = resolvedSong.album, !albumTitle.isEmpty {
+                let knownAlbums = self.libraryVM.albums + self.libraryVM.newestAlbums + self.libraryVM.frequentAlbums + self.libraryVM.starredAlbums
+                if let localMatch = knownAlbums.first(where: {
+                    $0.title.caseInsensitiveCompare(albumTitle) == .orderedSame &&
+                    $0.artist.localizedCaseInsensitiveContains(resolvedSong.artist)
+                }) ?? knownAlbums.first(where: {
                     $0.title.caseInsensitiveCompare(albumTitle) == .orderedSame
                 }) {
                     targetAlbum = localMatch
-                } else if let searchRes = try? await self.subsonicService.searchAll(query: albumTitle),
-                          let matched = searchRes.albums.first(where: { $0.title.caseInsensitiveCompare(albumTitle) == .orderedSame }) ?? searchRes.albums.first {
-                    targetAlbum = matched
+                } else if let searchRes = try? await self.subsonicService.searchAll(query: albumTitle) {
+                    targetAlbum = searchRes.albums.first(where: {
+                        $0.title.caseInsensitiveCompare(albumTitle) == .orderedSame &&
+                        $0.artist.localizedCaseInsensitiveContains(resolvedSong.artist)
+                    }) ?? searchRes.albums.first(where: {
+                        $0.title.caseInsensitiveCompare(albumTitle) == .orderedSame
+                    }) ?? searchRes.albums.first
                 }
             }
 
             if let album = targetAlbum {
                 if !self.libraryVM.navigationPath.isEmpty {
                     self.libraryVM.navigationPath = NavigationPath()
-                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    try? await Task.sleep(nanoseconds: 60_000_000)
                 }
                 var path = NavigationPath()
                 path.append(album)
                 self.libraryVM.navigationPath = path
-            } else if let albumTitle = song.album, !albumTitle.isEmpty {
+            } else if let albumTitle = resolvedSong.album, !albumTitle.isEmpty {
                 self.libraryVM.openLibrarySearch(query: albumTitle, scope: .album)
+            } else {
+                self.libraryVM.openLibrarySearch(query: resolvedSong.artist, scope: .all)
             }
         }
     }

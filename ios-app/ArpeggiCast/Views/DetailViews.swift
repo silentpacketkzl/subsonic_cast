@@ -112,6 +112,16 @@ public struct AlbumDetailView: View {
                 if isLoading {
                     ProgressView()
                         .padding(.top, 30)
+                } else if songs.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "opticaldisc")
+                            .font(.largeTitle)
+                            .foregroundColor(.secondary)
+                        Text("No tracks found for this album")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.top, 30)
                 } else {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
@@ -132,10 +142,55 @@ public struct AlbumDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: album.id) {
-            songs = []
-            isLoading = true
-            songs = (try? await libraryVM.subsonicService.getAlbumSongs(albumId: album.id)) ?? []
-            isLoading = false
+            await loadAlbumTracks()
+        }
+    }
+
+    private func loadAlbumTracks() async {
+        songs = []
+        isLoading = true
+        defer { isLoading = false }
+
+        if let direct = try? await libraryVM.subsonicService.getAlbumSongs(albumId: album.id),
+           !direct.isEmpty {
+            songs = direct
+            return
+        }
+
+        // Fallback 1: check cached allSongs by albumId or album title + artist
+        let localMatches = libraryVM.allSongs.filter { s in
+            if let aid = s.albumId, aid == album.id { return true }
+            if let aTitle = s.album, aTitle.caseInsensitiveCompare(album.title) == .orderedSame {
+                return s.artist.localizedCaseInsensitiveContains(album.artist) || album.artist.isEmpty
+            }
+            return false
+        }.sorted { ($0.discNumber ?? 1, $0.track ?? 0) < ($1.discNumber ?? 1, $1.track ?? 0) }
+        if !localMatches.isEmpty {
+            songs = localMatches
+            return
+        }
+
+        // Fallback 2: Subsonic search for album title to find authoritative album ID
+        if let searchRes = try? await libraryVM.subsonicService.searchAll(query: album.title) {
+            if let matchedAlbum = searchRes.albums.first(where: {
+                $0.title.caseInsensitiveCompare(album.title) == .orderedSame &&
+                $0.artist.localizedCaseInsensitiveContains(album.artist)
+            }) ?? searchRes.albums.first(where: {
+                $0.title.caseInsensitiveCompare(album.title) == .orderedSame
+            }) ?? searchRes.albums.first,
+               matchedAlbum.id != album.id,
+               let fetched = try? await libraryVM.subsonicService.getAlbumSongs(albumId: matchedAlbum.id),
+               !fetched.isEmpty {
+                songs = fetched
+                return
+            }
+
+            let songMatches = searchRes.songs.filter {
+                $0.album?.localizedCaseInsensitiveContains(album.title) == true
+            }.sorted { ($0.discNumber ?? 1, $0.track ?? 0) < ($1.discNumber ?? 1, $1.track ?? 0) }
+            if !songMatches.isEmpty {
+                songs = songMatches
+            }
         }
     }
 }

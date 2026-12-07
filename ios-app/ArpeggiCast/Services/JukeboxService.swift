@@ -57,10 +57,11 @@ public final class JukeboxService: ObservableObject {
                 guard self.isActiveMode, self.isPlaying else { return }
                 let maxDur = self.duration
                 if maxDur > 0 {
-                    if self.position < maxDur {
-                        self.position = min(maxDur, self.position + 0.25)
+                    let softCeiling = maxDur > 2.0 ? maxDur - 1.5 : maxDur
+                    if self.position < softCeiling {
+                        self.position = min(softCeiling, self.position + 0.25)
                     } else {
-                        // Track likely finished on server; trigger immediate status refresh
+                        // Near server track boundary: hold just shy of 100% and poll server state
                         self.pollStatusNow()
                     }
                 } else {
