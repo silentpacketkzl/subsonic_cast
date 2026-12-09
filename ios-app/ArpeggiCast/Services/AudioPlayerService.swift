@@ -31,9 +31,14 @@ public final class AudioPlayerService: ObservableObject {
     private var queuePlayer: AVQueuePlayer?
     private var timeObserverToken: Any?
     private var endObserverToken: NSObjectProtocol?
+    private var failedToEndObserverToken: NSObjectProtocol?
     private var itemObserver: NSKeyValueObservation?
+    private var itemStatusObserver: NSKeyValueObservation?
     private var cachedArtworkImage: UIImage?
     private var cachedArtworkUrl: String?
+    private var isSeeking: Bool = false
+    private var seekGeneration: UInt64 = 0
+    private var loadGeneration: UInt64 = 0
 
     // Fixed 2-slot in-memory ring buffer for next 1-2 songs
     private let ringCapacity = 2
@@ -64,7 +69,11 @@ public final class AudioPlayerService: ObservableObject {
         if let endToken = endObserverToken {
             NotificationCenter.default.removeObserver(endToken)
         }
+        if let failedToken = failedToEndObserverToken {
+            NotificationCenter.default.removeObserver(failedToken)
+        }
         itemObserver?.invalidate()
+        itemStatusObserver?.invalidate()
     }
 
     private func configureAudioSession() {
@@ -120,6 +129,11 @@ public final class AudioPlayerService: ObservableObject {
             return
         }
 
+        loadGeneration &+= 1
+        let currentLoadGen = loadGeneration
+        isSeeking = false
+        seekGeneration &+= 1
+
         prefetchTask?.cancel()
         queuedItemSongMap.removeAll()
         activeQueueSongs = upcoming.map { $0.song }
@@ -141,14 +155,28 @@ public final class AudioPlayerService: ObservableObject {
             NotificationCenter.default.removeObserver(endToken)
             endObserverToken = nil
         }
+        if let failedToken = failedToEndObserverToken {
+            NotificationCenter.default.removeObserver(failedToken)
+            failedToEndObserverToken = nil
+        }
         itemObserver?.invalidate()
         itemObserver = nil
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
 
-        // Check if this song is already pre-warmed in our in-memory ring buffer
+        // Stop and clear previous player so old streams cannot stall or fire stale events
+        if let oldPlayer = queuePlayer {
+            oldPlayer.pause()
+            oldPlayer.removeAllItems()
+            queuePlayer = nil
+        }
+
+        // Only reuse ring-buffer asset for local files; remote streams get a fresh AVURLAsset
+        // so a stalled/consumed pre-fetch asset never blocks playback on rapid Next/Prev.
         let primaryItem: AVPlayerItem
-        if let slot = ringSlots.first(where: { $0.songId == song.id }) {
+        if url.isFileURL, let slot = ringSlots.first(where: { $0.songId == song.id }) {
             primaryItem = AVPlayerItem(asset: slot.asset)
-            DiagnosticLogger.log(.cache, "Ring-buffer hit for '\(song.title)' (\(slot.data.count / 1024) KB in RAM)")
+            DiagnosticLogger.log(.cache, "Ring-buffer hit for '\(song.title)' (offline)")
         } else {
             let asset = AVURLAsset(url: url)
             primaryItem = AVPlayerItem(asset: asset)
@@ -156,7 +184,7 @@ public final class AudioPlayerService: ObservableObject {
         queuedItemSongMap[ObjectIdentifier(primaryItem)] = song
 
         let player = AVQueuePlayer(playerItem: primaryItem)
-        player.automaticallyWaitsToMinimizeStalling = true
+        player.automaticallyWaitsToMinimizeStalling = !url.isFileURL
         player.actionAtItemEnd = .advance
         player.volume = volume
         self.queuePlayer = player
@@ -165,12 +193,15 @@ public final class AudioPlayerService: ObservableObject {
         self.duration = song.duration
         self.isGaplessArmed = false
 
+        observeItemStatus(primaryItem, song: song, url: url, startTime: startTime, loadGen: currentLoadGen)
+
         endObserverToken = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: nil,
             queue: .main
         ) { [weak self] notification in
             guard let self = self,
+                  self.loadGeneration == currentLoadGen,
                   let finishedItem = notification.object as? AVPlayerItem else { return }
             let finishedId = ObjectIdentifier(finishedItem)
             if self.queuedItemSongMap[finishedId] != nil {
@@ -182,9 +213,20 @@ public final class AudioPlayerService: ObservableObject {
             }
         }
 
+        failedToEndObserverToken = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: primaryItem,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self = self, self.loadGeneration == currentLoadGen else { return }
+            let err = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "unknown"
+            DiagnosticLogger.log(.error, "Playback failed for '\(song.title)': \(err)")
+        }
+
         itemObserver = player.observe(\.currentItem, options: [.new]) { [weak self] qPlayer, _ in
             Task { @MainActor [weak self] in
                 guard let self = self,
+                      self.loadGeneration == currentLoadGen,
                       let newItem = qPlayer.currentItem else { return }
                 self.inspectAudioSpecs(for: newItem)
                 if let nextSong = self.queuedItemSongMap[ObjectIdentifier(newItem)],
@@ -203,7 +245,9 @@ public final class AudioPlayerService: ObservableObject {
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
         self.timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self = self else { return }
+            guard let self = self,
+                  self.loadGeneration == currentLoadGen,
+                  !self.isSeeking else { return }
             let rawSecs = time.seconds
             let secs = (!rawSecs.isNaN && !rawSecs.isInfinite && rawSecs >= 0) ? rawSecs : self.currentTime
             self.currentTime = secs
@@ -222,6 +266,30 @@ public final class AudioPlayerService: ObservableObject {
 
         // Start pre-fetching next 1-2 tracks into memory ring buffer for gapless playback
         prefetchUpcoming(Array(upcoming.prefix(ringCapacity)))
+    }
+
+    private func observeItemStatus(_ item: AVPlayerItem, song: Song, url: URL, startTime: Double, loadGen: UInt64) {
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.loadGeneration == loadGen else { return }
+                switch observedItem.status {
+                case .readyToPlay:
+                    if self.isPlaying, self.queuePlayer?.rate == 0 {
+                        self.queuePlayer?.play()
+                    }
+                case .failed:
+                    let msg = observedItem.error?.localizedDescription ?? "Unknown AVPlayerItem error"
+                    DiagnosticLogger.log(.error, "AVPlayerItem failed for '\(song.title)': \(msg)")
+                    self.isPlaying = false
+                    self.updateNowPlayingInfo()
+                case .unknown:
+                    break
+                @unknown default:
+                    break
+                }
+            }
+        }
     }
 
     private func resolvedPlaybackDuration(currentTime secs: Double) -> Double {
@@ -404,10 +472,32 @@ public final class AudioPlayerService: ObservableObject {
     }
 
     public func seek(to seconds: Double) {
-        let targetTime = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
-        queuePlayer?.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTime = max(0, seconds)
+        let clamped = max(0, seconds)
+        seekGeneration &+= 1
+        let currentSeekGen = seekGeneration
+        isSeeking = true
+        currentTime = clamped
         updateNowPlayingInfo()
+
+        let targetTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        let tolerance: CMTime = currentItemIsLocalFile ? .zero : CMTime(seconds: 0.35, preferredTimescale: 600)
+
+        guard let player = queuePlayer else {
+            isSeeking = false
+            return
+        }
+
+        player.seek(to: targetTime, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.seekGeneration == currentSeekGen else { return }
+                self.isSeeking = false
+                if let actual = self.queuePlayer?.currentTime().seconds,
+                   !actual.isNaN && !actual.isInfinite && actual >= 0 {
+                    self.currentTime = actual
+                }
+                self.updateNowPlayingInfo()
+            }
+        }
     }
 
     public func setVolume(_ vol: Float) {

@@ -44,6 +44,7 @@ public final class PlayerViewModel: ObservableObject {
     private var listenAccumulatorSeconds: Double = 0
     private var lastListenTickSongId: String?
     private var listenTimer: Timer?
+    private var shuffleHistory: [Int] = []
 
     public var isJukeboxMode: Bool {
         return outputMode == .jukebox
@@ -222,7 +223,9 @@ public final class PlayerViewModel: ObservableObject {
             playLocallyWithCache(cur, startTime: 0)
             return
         }
-        if let idx = queue.firstIndex(where: { $0.id == nextSong.id }) {
+        if queue.indices.contains(queueIndex + 1), queue[queueIndex + 1].id == nextSong.id {
+            self.queueIndex = queueIndex + 1
+        } else if let idx = queue.firstIndex(where: { $0.id == nextSong.id }) {
             self.queueIndex = idx
         } else if queueIndex + 1 < queue.count {
             self.queueIndex += 1
@@ -381,6 +384,9 @@ public final class PlayerViewModel: ObservableObject {
     public func playTrack(_ song: Song, queue: [Song] = [], index: Int = 0) {
         let resolvedQueue = queue.isEmpty ? [song] : queue
         let resolvedIndex = resolvedQueue.indices.contains(index) ? index : (resolvedQueue.firstIndex(where: { $0.id == song.id }) ?? 0)
+        if self.queue.map(\.id) != resolvedQueue.map(\.id) {
+            shuffleHistory.removeAll()
+        }
 
         self.currentSong = song
         self.queue = resolvedQueue
@@ -454,7 +460,18 @@ public final class PlayerViewModel: ObservableObject {
         }
         guard !queue.isEmpty else { return }
         if isShuffleEnabled && queue.count > 1 {
-            let candidates = queue.indices.filter { $0 != queueIndex }
+            if shuffleHistory.last != queueIndex {
+                shuffleHistory.append(queueIndex)
+            }
+            if shuffleHistory.count > queue.count {
+                shuffleHistory.removeFirst(shuffleHistory.count - queue.count)
+            }
+            let visited = Set(shuffleHistory)
+            var candidates = queue.indices.filter { $0 != queueIndex && !visited.contains($0) }
+            if candidates.isEmpty {
+                shuffleHistory = [queueIndex]
+                candidates = queue.indices.filter { $0 != queueIndex }
+            }
             if let randIdx = candidates.randomElement() {
                 playTrack(queue[randIdx], queue: queue, index: randIdx)
                 return
@@ -472,6 +489,10 @@ public final class PlayerViewModel: ObservableObject {
         guard !queue.isEmpty else { return }
         if currentTime > 3 {
             seek(to: 0)
+            return
+        }
+        if isShuffleEnabled, let prevIdx = shuffleHistory.popLast(), queue.indices.contains(prevIdx) {
+            playTrack(queue[prevIdx], queue: queue, index: prevIdx)
             return
         }
         let prevIndex = (queueIndex - 1 + queue.count) % queue.count
