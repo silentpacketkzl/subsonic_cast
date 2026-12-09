@@ -965,9 +965,77 @@ public final class LibraryViewModel: ObservableObject {
                     }
 
                     if scoredPool.isEmpty {
-                        self.errorMessage = ExternalIntegrationsService.shared.isAudioMuseDirectConfigured
-                            ? "AudioMuse CLAP returned no matches for '\(query)'."
-                            : "Configure your AudioMuse-AI Server URL in Settings for CLAP text playlists."
+                        if !ExternalIntegrationsService.shared.isAudioMuseDirectConfigured {
+                            self.errorMessage = "Configure your AudioMuse-AI Server URL in Settings for CLAP text playlists."
+                        } else {
+                            let amError = ExternalIntegrationsService.shared.lastAudioMuseError
+                            if let amError, amError.localizedCaseInsensitiveContains("authentication") {
+                                self.errorMessage = amError
+                            } else {
+                                // Graceful fallback to local Vibe Mix & OpenSubsonic Sonic if CLAP returned 0 or is disabled/unindexed
+                                let promptTerms = query
+                                    .lowercased()
+                                    .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                                    .map(String.init)
+                                    .filter { $0.count >= 3 }
+                                let keywords = activeVibe.genreKeywords + promptTerms
+                                let excluded = activeVibe.excludedGenreKeywords
+                                let matchedLibraryGenres = genres.map { $0.name }.filter { gName in
+                                    let lower = gName.lowercased()
+                                    if excluded.contains(where: { lower.contains($0) }) { return false }
+                                    return keywords.contains(where: { lower.contains($0) }) ||
+                                           selectedGenres.contains(where: { $0.caseInsensitiveCompare(gName) == .orderedSame })
+                                }
+
+                                if !matchedLibraryGenres.isEmpty {
+                                    let perGenre = max(14, (size * 2) / max(1, matchedLibraryGenres.count))
+                                    await withTaskGroup(of: [Song].self) { group in
+                                        for genre in matchedLibraryGenres.prefix(6) {
+                                            group.addTask { [subsonicService] in
+                                                (try? await subsonicService.getSongsByGenre(genre: genre, count: perGenre)) ?? []
+                                            }
+                                        }
+                                        for await batch in group {
+                                            for s in batch where isAllowed(s, for: activeVibe) {
+                                                scoredPool.append((s, 2.0))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                for term in promptTerms.prefix(2) {
+                                    if let found = try? await subsonicService.search(query: term) {
+                                        addCandidates(found.filter { isAllowed($0, for: activeVibe) }, baseWeight: 1.8)
+                                    }
+                                }
+
+                                if !allSongs.isEmpty && scoredPool.count < size {
+                                    let localHits = allSongs.filter { song in
+                                        guard isAllowed(song, for: activeVibe) else { return false }
+                                        let hay = "\(song.title) \(song.album ?? "") \(song.genre ?? "")".lowercased()
+                                        return keywords.contains(where: { hay.contains($0) })
+                                    }
+                                    addCandidates(localHits, baseWeight: 1.7)
+                                }
+
+                                if scoredPool.count < size {
+                                    let rand = try await subsonicService.getRandomSongs(
+                                        size: size * 2,
+                                        genre: matchedLibraryGenres.first ?? selectedGenres.first,
+                                        fromYear: fromYear,
+                                        toYear: toYear
+                                    )
+                                    addCandidates(rand.filter { isAllowed($0, for: activeVibe) }, baseWeight: 0.9)
+                                }
+
+                                if !scoredPool.isEmpty {
+                                    sourceLabel = "Vibe Mix (CLAP Fallback)"
+                                    DiagnosticLogger.log(.info, "AudioMuse CLAP returned 0 for '\(query)' (\(amError ?? "no matches")); used Vibe Mix fallback")
+                                } else {
+                                    self.errorMessage = amError ?? "AudioMuse CLAP returned no matches for '\(query)'."
+                                }
+                            }
+                        }
                     }
 
                 case .similarTracks:

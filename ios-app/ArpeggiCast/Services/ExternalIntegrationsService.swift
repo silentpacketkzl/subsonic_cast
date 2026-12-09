@@ -67,7 +67,9 @@ public final class ExternalIntegrationsService: ObservableObject {
     }
 
     private let session: URLSession
+    private let audioMuseSession: URLSession
     private let userAgent = "SubMusic-iOS/1.0 (https://github.com/silentpacketkzl/subsonic_cast)"
+    @Published public private(set) var lastAudioMuseError: String?
     private var mbCache: [String: MusicBrainzInfo] = [:]
     private var artistMBIDCache: [String: String] = [:]
     private var fanartCache: [String: FanartArtistAssets] = [:]
@@ -77,6 +79,13 @@ public final class ExternalIntegrationsService: ObservableObject {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 12
         self.session = URLSession(configuration: config)
+
+        let amConfig = URLSessionConfiguration.default
+        amConfig.timeoutIntervalForRequest = 60
+        amConfig.timeoutIntervalForResource = 120
+        amConfig.httpCookieStorage = HTTPCookieStorage.shared
+        amConfig.httpCookieAcceptPolicy = .always
+        self.audioMuseSession = URLSession(configuration: amConfig)
 
         let defaults = UserDefaults.standard
         self.lrclibEnabled = defaults.object(forKey: "ext_lrclib_enabled") == nil ? true : defaults.bool(forKey: "ext_lrclib_enabled")
@@ -756,6 +765,7 @@ public final class ExternalIntegrationsService: ObservableObject {
         guard isAudioMuseDirectConfigured else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        lastAudioMuseError = nil
 
         // 1. Primary: POST /api/clap/search
         if let json = await performAudioMuseJSON(
@@ -886,7 +896,9 @@ public final class ExternalIntegrationsService: ObservableObject {
 
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         if let jsonBody = jsonBody {
             req.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
@@ -894,9 +906,11 @@ public final class ExternalIntegrationsService: ObservableObject {
         }
 
         do {
-            let (data, resp) = try await session.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (code == 401 || code == 403), allowReauth, await loginToAudioMuseIfNeeded() {
+            let (data, resp) = try await audioMuseSession.data(for: req)
+            let http = resp as? HTTPURLResponse
+            let code = http?.statusCode ?? 0
+            let redirectedToLogin = http?.url?.path.hasSuffix("/login") == true
+            if (code == 401 || code == 403 || redirectedToLogin), allowReauth, await loginToAudioMuseIfNeeded() {
                 return await performAudioMuseRequest(
                     path: path,
                     method: method,
@@ -906,21 +920,68 @@ public final class ExternalIntegrationsService: ObservableObject {
                 )
             }
             guard (200...299).contains(code) else {
-                DiagnosticLogger.log(.error, "AudioMuse \(path) HTTP \(code)")
+                let serverMsg = extractAudioMuseErrorMessage(from: data) ?? "HTTP \(code)"
+                lastAudioMuseError = serverMsg
+                DiagnosticLogger.log(.error, "AudioMuse \(path) HTTP \(code): \(serverMsg)")
                 return nil
             }
             return data
         } catch {
+            lastAudioMuseError = error.localizedDescription
             DiagnosticLogger.log(.error, "AudioMuse \(path) failed: \(error.localizedDescription)")
             return nil
         }
     }
 
+    private func extractAudioMuseErrorMessage(from data: Data) -> String? {
+        guard !data.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        for key in ["error", "message", "detail"] {
+            if let msg = json[key] as? String, !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return msg
+            }
+        }
+        return nil
+    }
+
     private func loginToAudioMuseIfNeeded() async -> Bool {
         let user = audioMuseUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         let pass = audioMusePassword
-        guard !user.isEmpty || !pass.isEmpty else { return false }
+        guard !user.isEmpty || !pass.isEmpty else {
+            lastAudioMuseError = "AudioMuse-AI requires authentication. Enter Username & Password in Settings."
+            return false
+        }
         let base = normalizedAudioMuseBaseUrl
+
+        // 1. Modern AudioMuse-AI auth endpoint: POST /auth with JSON {"user": ..., "password": ...}
+        if let authUrl = URL(string: base + "/auth") {
+            var req = URLRequest(url: authUrl)
+            req.httpMethod = "POST"
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["user": user, "password": pass])
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+            if let (_, resp) = try? await audioMuseSession.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                if (200...399).contains(http.statusCode) {
+                    DiagnosticLogger.log(.network, "AudioMuse-AI /auth session authenticated")
+                    return true
+                }
+                if http.statusCode != 404 {
+                    DiagnosticLogger.log(.error, "AudioMuse-AI /auth failed with HTTP \(http.statusCode)")
+                    if http.statusCode == 401 {
+                        lastAudioMuseError = "AudioMuse-AI authentication failed (invalid username or password)."
+                        return false
+                    }
+                }
+            }
+        }
+
+        // 2. Legacy fallback: POST /login
         guard let url = URL(string: base + "/login") else { return false }
 
         var req = URLRequest(url: url)
@@ -929,10 +990,10 @@ public final class ExternalIntegrationsService: ObservableObject {
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
 
-        if let (_, resp) = try? await session.data(for: req),
+        if let (_, resp) = try? await audioMuseSession.data(for: req),
            let http = resp as? HTTPURLResponse,
            (200...399).contains(http.statusCode) {
-            DiagnosticLogger.log(.network, "AudioMuse-AI session authenticated")
+            DiagnosticLogger.log(.network, "AudioMuse-AI /login session authenticated")
             return true
         }
         return false
@@ -943,26 +1004,50 @@ public final class ExternalIntegrationsService: ObservableObject {
         if let arr = json as? [[String: Any]] {
             rawItems = arr
         } else if let dict = json as? [String: Any] {
-            for key in ["results", "tracks", "playlist", "path", "items", "songs"] {
+            let candidateKeys = ["results", "query_results", "tracks", "playlist", "path", "items", "songs", "matches"]
+            for key in candidateKeys {
                 if let nested = dict[key] as? [[String: Any]], !nested.isEmpty {
                     rawItems = nested
                     break
                 }
             }
+            if rawItems.isEmpty, let responseDict = dict["response"] as? [String: Any] {
+                for key in candidateKeys {
+                    if let nested = responseDict[key] as? [[String: Any]], !nested.isEmpty {
+                        rawItems = nested
+                        break
+                    }
+                }
+            } else if rawItems.isEmpty, let responseArr = dict["response"] as? [[String: Any]], !responseArr.isEmpty {
+                rawItems = responseArr
+            }
         }
         return rawItems.compactMap { dict in
-            let itemId = (dict["item_id"] as? String)
-                ?? (dict["song_id"] as? String)
-                ?? (dict["id"] as? String)
+            let itemId = stringValue(from: dict["item_id"])
+                ?? stringValue(from: dict["song_id"])
+                ?? stringValue(from: dict["id"])
                 ?? ""
             let title = (dict["title"] as? String) ?? ""
             let artist = (dict["author"] as? String) ?? (dict["artist"] as? String) ?? ""
-            guard !itemId.isEmpty || (!title.isEmpty && !artist.isEmpty) else { return nil }
-            let score = (dict["similarity"] as? Double)
-                ?? (dict["score"] as? Double)
-                ?? (dict["distance"] as? Double)
+            guard !itemId.isEmpty || !title.isEmpty else { return nil }
+            let score = doubleValue(from: dict["similarity"])
+                ?? doubleValue(from: dict["score"])
+                ?? doubleValue(from: dict["distance"])
             return AudioMuseTrackHit(itemId: itemId, title: title, artist: artist, score: score)
         }
+    }
+
+    private func stringValue(from value: Any?) -> String? {
+        if let s = value as? String { return s }
+        if let n = value as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    private func doubleValue(from value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String { return Double(s) }
+        return nil
     }
 
     private func parseAudioMuseClusters(from json: Any) -> [AudioMuseClusterPlaylist] {
