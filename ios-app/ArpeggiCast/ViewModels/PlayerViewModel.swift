@@ -488,6 +488,10 @@ public final class PlayerViewModel: ObservableObject {
                 self.serverSystemVolume = res.volume
                 self.serverVolumeDeviceName = res.deviceName
                 self.serverVolumeActive = true
+                // Keep Navidrome's MPV software gain at 100% (unity) so only the PC/DAC controls volume
+                if self.jukeboxService.gain < 0.99 {
+                    self.jukeboxService.setGain(1.0)
+                }
             } else {
                 self.serverVolumeActive = false
             }
