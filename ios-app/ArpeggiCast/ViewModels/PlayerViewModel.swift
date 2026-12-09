@@ -27,6 +27,9 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var currentMusicBrainzInfo: MusicBrainzInfo?
     @Published public var isPlayingFromOfflineCache: Bool = false
     @Published public var activeStreamQualityLabel: String = "Original"
+    @Published public var serverSystemVolume: Float = 0.8
+    @Published public var serverVolumeActive: Bool = false
+    @Published public var serverVolumeDeviceName: String? = nil
 
     // Dedicated high-frequency progress model so 0.25s ticks never re-render Library/Home lists
     public let progressModel = PlaybackProgressModel()
@@ -45,6 +48,7 @@ public final class PlayerViewModel: ObservableObject {
     private var lastListenTickSongId: String?
     private var listenTimer: Timer?
     private var shuffleHistory: [Int] = []
+    private var serverVolumeDebounceTask: Task<Void, Never>?
 
     public var isJukeboxMode: Bool {
         return outputMode == .jukebox
@@ -95,7 +99,7 @@ public final class PlayerViewModel: ObservableObject {
     public var volume: Float {
         switch outputMode {
         case .local: return localPlayer.volume
-        case .jukebox: return jukeboxService.gain
+        case .jukebox: return serverVolumeActive ? serverSystemVolume : jukeboxService.gain
         }
     }
 
@@ -445,11 +449,48 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func setVolume(_ vol: Float) {
+        let clamped = max(0, min(1, vol))
         switch outputMode {
         case .local:
-            localPlayer.setVolume(vol)
+            localPlayer.setVolume(clamped)
         case .jukebox:
-            jukeboxService.setGain(vol)
+            if ExternalIntegrationsService.shared.isServerVolumeConfigured(navidromeUrl: subsonicService.serverUrl) {
+                serverSystemVolume = clamped
+                serverVolumeActive = true
+                serverVolumeDebounceTask?.cancel()
+                serverVolumeDebounceTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    guard let self = self, !Task.isCancelled else { return }
+                    if let res = await ExternalIntegrationsService.shared.setServerVolume(clamped, navidromeUrl: self.subsonicService.serverUrl) {
+                        self.serverVolumeDeviceName = res.deviceName
+                    }
+                }
+            } else {
+                serverVolumeActive = false
+                jukeboxService.setGain(clamped)
+            }
+        }
+    }
+
+    public func refreshServerVolumeIfNeeded() {
+        guard isJukeboxMode else {
+            serverVolumeActive = false
+            return
+        }
+        guard ExternalIntegrationsService.shared.isServerVolumeConfigured(navidromeUrl: subsonicService.serverUrl) else {
+            serverVolumeActive = false
+            serverVolumeDeviceName = nil
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if let res = await ExternalIntegrationsService.shared.fetchServerVolume(navidromeUrl: self.subsonicService.serverUrl) {
+                self.serverSystemVolume = res.volume
+                self.serverVolumeDeviceName = res.deviceName
+                self.serverVolumeActive = true
+            } else {
+                self.serverVolumeActive = false
+            }
         }
     }
 
@@ -841,6 +882,7 @@ public final class PlayerViewModel: ObservableObject {
 
         switch target {
         case .local:
+            serverVolumeActive = false
             if outputMode == .jukebox {
                 jukeboxService.stop()
                 jukeboxService.setActiveMode(false)
@@ -865,6 +907,7 @@ public final class PlayerViewModel: ObservableObject {
             }
             outputMode = .jukebox
             jukeboxService.setActiveMode(true)
+            refreshServerVolumeIfNeeded()
             if !queue.isEmpty && (wasPlaying || activeSong != nil) {
                 jukeboxService.playQueue(
                     queue,

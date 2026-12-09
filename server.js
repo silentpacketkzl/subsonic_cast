@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const { spawn } = require('child_process');
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -313,6 +314,198 @@ function processClientMessage(socket, message) {
   }
 }
 
+// Persistent Windows CoreAudio worker for fast PC / DAC master volume control
+let winAudioWorker = null;
+let winAudioBuffer = '';
+let winAudioQueue = [];
+
+const WIN_AUDIO_PS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$cs = @'
+using System;
+using System.Runtime.InteropServices;
+
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+    int RegisterControlChangeNotify(IntPtr pNotify);
+    int UnregisterControlChangeNotify(IntPtr pNotify);
+    int GetChannelCount(out uint pnChannelCount);
+    int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+    int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+    int GetMasterVolumeLevel(out float pfLevelDB);
+    int GetMasterVolumeLevelScalar(out float pfLevel);
+    int SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+    int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
+    int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+    int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
+    int GetMute(out bool pbMute);
+    int GetVolumeStepInfo(out uint pnStep, out uint pnStepCount);
+    int VolumeStepUp(ref Guid pguidEventContext);
+    int VolumeStepDown(ref Guid pguidEventContext);
+    int QueryHardwareSupport(out uint pdwHardwareSupportMask);
+    int GetVolumeRange(out float pflMindB, out float pflMaxdB, out float pflIncrementdB);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+struct PROPERTYKEY {
+    public Guid fmtid;
+    public uint pid;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+struct PROPVARIANT {
+    [FieldOffset(0)] public ushort vt;
+    [FieldOffset(8)] public IntPtr pwszVal;
+}
+
+[Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStore {
+    int GetCount(out uint cProps);
+    int GetAt(uint iProp, out PROPERTYKEY pkey);
+    int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+    int SetValue(ref PROPERTYKEY key, ref PROPVARIANT propvar);
+    int Commit();
+}
+
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice {
+    int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    int OpenPropertyStore(int stgmAccess, out IPropertyStore ppProperties);
+    int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
+    int GetState(out int pdwState);
+}
+
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator {
+    int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+    int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+}
+
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+class MMDeviceEnumeratorComObject { }
+
+public class WinAudioHelper {
+    static IMMDevice GetDefaultDevice() {
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+        IMMDevice dev;
+        enumerator.GetDefaultAudioEndpoint(0, 1, out dev);
+        return dev;
+    }
+    static IAudioEndpointVolume GetEndpoint(IMMDevice dev) {
+        var iid = typeof(IAudioEndpointVolume).GUID;
+        object o;
+        dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+        return (IAudioEndpointVolume)o;
+    }
+    public static string GetStateJson() {
+        var dev = GetDefaultDevice();
+        var epv = GetEndpoint(dev);
+        float vol;
+        bool muted;
+        epv.GetMasterVolumeLevelScalar(out vol);
+        epv.GetMute(out muted);
+        string name = "Windows Audio / DAC";
+        try {
+            IPropertyStore store;
+            dev.OpenPropertyStore(0, out store);
+            var key = new PROPERTYKEY { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
+            PROPVARIANT pv;
+            store.GetValue(ref key, out pv);
+            if (pv.vt == 31 && pv.pwszVal != IntPtr.Zero) {
+                name = Marshal.PtrToStringUni(pv.pwszVal) ?? name;
+            }
+        } catch {}
+        string safeName = name.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"");
+        return String.Format(System.Globalization.CultureInfo.InvariantCulture,
+            "{{\\"ok\\":true,\\"volume\\":{0:0.0000},\\"muted\\":{1},\\"deviceName\\":\\"{2}\\"}}",
+            vol, muted ? "true" : "false", safeName);
+    }
+    public static string SetVolume(float level) {
+        var dev = GetDefaultDevice();
+        var epv = GetEndpoint(dev);
+        Guid g = Guid.Empty;
+        float clamped = Math.Max(0f, Math.Min(1f, level));
+        epv.SetMasterVolumeLevelScalar(clamped, ref g);
+        return GetStateJson();
+    }
+}
+'@
+Add-Type -TypeDefinition $cs
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    $trimmed = $line.Trim()
+    if (-not $trimmed) { continue }
+    try {
+        if ($trimmed -eq 'GET') {
+            [Console]::Out.WriteLine([WinAudioHelper]::GetStateJson())
+        } elseif ($trimmed.StartsWith('SET ')) {
+            $val = [float]::Parse($trimmed.Substring(4), [System.Globalization.CultureInfo]::InvariantCulture)
+            [Console]::Out.WriteLine([WinAudioHelper]::SetVolume($val))
+        } else {
+            [Console]::Out.WriteLine('{"ok":false,"error":"Unknown command"}')
+        }
+    } catch {
+        $msg = $_.Exception.Message -replace '\\\\','\\\\' -replace '"','\\"' -replace "[\\r\\n]+",' '
+        [Console]::Out.WriteLine("{""ok"":false,""error"":""$msg""}")
+    }
+    [Console]::Out.Flush()
+}
+`;
+
+function ensureWinAudioWorker() {
+  if (process.platform !== 'win32') {
+    throw new Error('System DAC volume control is only supported on Windows host');
+  }
+  if (winAudioWorker && !winAudioWorker.killed) {
+    return winAudioWorker;
+  }
+  const encoded = Buffer.from(WIN_AUDIO_PS_SCRIPT, 'utf16le').toString('base64');
+  winAudioWorker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  winAudioBuffer = '';
+
+  winAudioWorker.stdout.on('data', (chunk) => {
+    winAudioBuffer += chunk.toString('utf8');
+    let nlIdx;
+    while ((nlIdx = winAudioBuffer.indexOf('\n')) !== -1) {
+      const line = winAudioBuffer.slice(0, nlIdx).trim();
+      winAudioBuffer = winAudioBuffer.slice(nlIdx + 1);
+      if (!line) continue;
+      const pending = winAudioQueue.shift();
+      if (pending) {
+        try {
+          pending.resolve(JSON.parse(line));
+        } catch (err) {
+          pending.reject(new Error('Invalid audio worker response: ' + line));
+        }
+      }
+    }
+  });
+
+  winAudioWorker.on('exit', () => {
+    winAudioWorker = null;
+    while (winAudioQueue.length > 0) {
+      const pending = winAudioQueue.shift();
+      pending.reject(new Error('Windows audio worker exited'));
+    }
+  });
+
+  return winAudioWorker;
+}
+
+function sendWinAudioCommand(cmd) {
+  return new Promise((resolve, reject) => {
+    try {
+      const worker = ensureWinAudioWorker();
+      winAudioQueue.push({ resolve, reject });
+      worker.stdin.write(cmd + '\n');
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
 // HTTP Server
 const server = http.createServer(async (req, res) => {
   // Add CORS headers for all requests
@@ -369,6 +562,42 @@ const server = http.createServer(async (req, res) => {
       mobileUrl: `http://${localIp}:${PORT}/`,
       receiverUrl: `http://${localIp}:${PORT}/receiver.html`
     }));
+    return;
+  }
+
+  // Windows System / DAC Master Volume API (for Jukebox hardware/DAC volume control)
+  if (pathname === '/api/system-volume') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', chunk => (body += chunk));
+      req.on('end', async () => {
+        try {
+          const data = JSON.parse(body || '{}');
+          if (typeof data.volume !== 'number' || Number.isNaN(data.volume)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing numeric "volume" (0.0 - 1.0)' }));
+            return;
+          }
+          const clamped = Math.max(0, Math.min(1, data.volume));
+          const result = await sendWinAudioCommand(`SET ${clamped.toFixed(4)}`);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (e) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: e.message }));
+        }
+      });
+      return;
+    }
+
+    try {
+      const result = await sendWinAudioCommand('GET');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: e.message }));
+    }
     return;
   }
 

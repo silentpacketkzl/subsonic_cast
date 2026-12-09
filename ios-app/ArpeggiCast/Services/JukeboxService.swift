@@ -27,6 +27,7 @@ public final class JukeboxService: ObservableObject {
     private var pollTimer: Timer?
     private var interpolationTimer: Timer?
     private var volumeDebounceTask: Task<Void, Never>?
+    private var lastGainMutationAt: Date = .distantPast
 
     // Serializes mutations so rapid clicks never race out of order
     private var pendingChain: Task<Void, Never>?
@@ -196,7 +197,9 @@ public final class JukeboxService: ObservableObject {
         self.lastServerSyncAt = Date()
         self.currentIndex = state.currentIndex
         self.isPlaying = state.playing
-        self.gain = Float(max(0, min(1, state.gain)))
+        if Date().timeIntervalSince(lastGainMutationAt) > 1.5 {
+            self.gain = Float(max(0, min(1, state.gain)))
+        }
 
         // Smoothly reconcile position without jitter
         let drift = abs(self.position - state.position)
@@ -334,10 +337,12 @@ public final class JukeboxService: ObservableObject {
     public func setGain(_ newGain: Float) {
         let clamped = max(0, min(1, newGain))
         self.gain = clamped
+        self.lastGainMutationAt = Date()
         volumeDebounceTask?.cancel()
         volumeDebounceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 140_000_000)
+            try? await Task.sleep(nanoseconds: 80_000_000)
             guard let self = self, !Task.isCancelled else { return }
+            self.lastGainMutationAt = Date()
             self.enqueueMutation { [subsonic] in
                 try await subsonic.jukeboxSetGain(Double(clamped))
             }

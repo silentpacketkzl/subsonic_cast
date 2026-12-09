@@ -49,6 +49,14 @@ public final class ExternalIntegrationsService: ObservableObject {
         didSet { UserDefaults.standard.set(audioMusePassword, forKey: "ext_am_password") }
     }
 
+    // Server / DAC Hardware Volume Control (via Arpeggi Connect server.js on host PC)
+    @Published public var serverVolumeEnabled: Bool {
+        didSet { UserDefaults.standard.set(serverVolumeEnabled, forKey: "ext_srv_vol_enabled") }
+    }
+    @Published public var serverVolumeUrl: String {
+        didSet { UserDefaults.standard.set(serverVolumeUrl, forKey: "ext_srv_vol_url") }
+    }
+
     // Last.fm
     @Published public var lastFmEnabled: Bool {
         didSet { UserDefaults.standard.set(lastFmEnabled, forKey: "ext_lfm_enabled") }
@@ -104,6 +112,8 @@ public final class ExternalIntegrationsService: ObservableObject {
         self.audioMuseUrl = defaults.string(forKey: "ext_am_url") ?? ""
         self.audioMuseUsername = defaults.string(forKey: "ext_am_username") ?? ""
         self.audioMusePassword = defaults.string(forKey: "ext_am_password") ?? ""
+        self.serverVolumeEnabled = defaults.bool(forKey: "ext_srv_vol_enabled")
+        self.serverVolumeUrl = defaults.string(forKey: "ext_srv_vol_url") ?? ""
     }
 
     // MARK: - LRCLIB Auto Lyrics
@@ -1063,5 +1073,87 @@ public final class ExternalIntegrationsService: ObservableObject {
             let tracks = extractAudioMuseHits(from: item)
             return AudioMuseClusterPlaylist(id: id, name: name, tracks: tracks)
         }
+    }
+
+    // MARK: - Server / DAC Hardware Volume Control
+
+    public func resolvedServerVolumeBaseUrl(navidromeUrl: String) -> String {
+        var raw = serverVolumeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty {
+            let navTrimmed = navidromeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let comps = URLComponents(string: navTrimmed.lowercased().hasPrefix("http") ? navTrimmed : "http://" + navTrimmed),
+               let host = comps.host, !host.isEmpty {
+                let scheme = comps.scheme ?? "http"
+                return "\(scheme)://\(host):8080"
+            }
+            return ""
+        }
+        if !raw.lowercased().hasPrefix("http://") && !raw.lowercased().hasPrefix("https://") {
+            raw = "http://" + raw
+        }
+        while raw.hasSuffix("/") {
+            raw.removeLast()
+        }
+        return raw
+    }
+
+    public func isServerVolumeConfigured(navidromeUrl: String) -> Bool {
+        serverVolumeEnabled && !resolvedServerVolumeBaseUrl(navidromeUrl: navidromeUrl).isEmpty
+    }
+
+    public func fetchServerVolume(navidromeUrl: String) async -> (volume: Float, deviceName: String?)? {
+        let base = resolvedServerVolumeBaseUrl(navidromeUrl: navidromeUrl)
+        guard !base.isEmpty, let url = URL(string: base + "/api/system-volume") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 5
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["ok"] as? Bool) == true,
+              let vol = doubleValue(from: json["volume"]) else {
+            return nil
+        }
+        let devName = json["deviceName"] as? String
+        return (Float(max(0, min(1, vol))), devName)
+    }
+
+    public func setServerVolume(_ volume: Float, navidromeUrl: String) async -> (volume: Float, deviceName: String?)? {
+        let base = resolvedServerVolumeBaseUrl(navidromeUrl: navidromeUrl)
+        guard !base.isEmpty, let url = URL(string: base + "/api/system-volume") else { return nil }
+        let clamped = max(0, min(1, volume))
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["volume": Double(clamped)])
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["ok"] as? Bool) == true,
+              let vol = doubleValue(from: json["volume"]) else {
+            return nil
+        }
+        let devName = json["deviceName"] as? String
+        return (Float(max(0, min(1, vol))), devName)
+    }
+
+    public func testServerVolumeConnection(navidromeUrl: String) async -> (success: Bool, message: String) {
+        let base = resolvedServerVolumeBaseUrl(navidromeUrl: navidromeUrl)
+        guard !base.isEmpty else {
+            return (false, "✕ Enter your PC Companion URL (e.g. http://192.168.1.50:8080).")
+        }
+        if let res = await fetchServerVolume(navidromeUrl: navidromeUrl) {
+            let pct = Int((res.volume * 100).rounded())
+            let dev = res.deviceName ?? "Windows Audio / DAC"
+            return (true, "✓ Connected to \(dev) (\(pct)% volume)")
+        }
+        return (false, "✕ Could not reach PC Companion at \(base)/api/system-volume (start server.js on the PC).")
     }
 }

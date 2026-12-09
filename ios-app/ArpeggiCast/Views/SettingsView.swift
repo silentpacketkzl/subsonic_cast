@@ -16,6 +16,7 @@ public struct SettingsView: View {
 
     @State private var lbTestStatus: String = ""
     @State private var amTestStatus: String = ""
+    @State private var srvVolTestStatus: String = ""
     @State private var lastFmPassword: String = ""
     @State private var lastFmStatus: String = ""
 
@@ -210,6 +211,33 @@ public struct SettingsView: View {
             }
 
             Toggle("Navidrome OpenSubsonic Sonic Plugin", isOn: $integrations.audioMuseOpenSubsonicEnabled)
+        }
+
+        // 4c. Server / DAC Hardware Volume Control
+        Section(
+            header: Text("Server / DAC Volume Control"),
+            footer: Text("When casting to Navidrome Server Jukebox, control your Windows PC / connected USB DAC master volume via Arpeggi Connect (server.js) instead of software player gain. Leave URL blank to auto-detect port 8080 on your Navidrome host.")
+        ) {
+            Toggle("Control PC / DAC Volume in Jukebox", isOn: $integrations.serverVolumeEnabled)
+            if integrations.serverVolumeEnabled {
+                TextField("PC Companion URL (http://192.168.1.50:8080)", text: $integrations.serverVolumeUrl)
+                    .autocapitalization(.none)
+                    .disableAutocorrection(true)
+                    .keyboardType(.URL)
+
+                Button("Test PC / DAC Volume") {
+                    Task {
+                        let res = await integrations.testServerVolumeConnection(navidromeUrl: libraryVM.subsonicService.serverUrl)
+                        srvVolTestStatus = res.message
+                    }
+                }
+
+                if !srvVolTestStatus.isEmpty {
+                    Text(srvVolTestStatus)
+                        .font(.footnote)
+                        .foregroundColor(srvVolTestStatus.contains("✓") ? .green : .red)
+                }
+            }
         }
 
         // 5. ListenBrainz

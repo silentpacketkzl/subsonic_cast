@@ -365,6 +365,7 @@ public struct NowPlayingSheet: View {
         }
         .onAppear {
             dragVolumeValue = playerVM.volume
+            playerVM.refreshServerVolumeIfNeeded()
             if let s = song {
                 playerVM.colorExtractor.updateColors(from: s.coverArt)
                 playerVM.loadLyricsIfNeeded(for: s)
@@ -550,38 +551,51 @@ public struct NowPlayingSheet: View {
                 }
             }
 
-            // Volume / Jukebox Gain Slider
-            HStack(spacing: 12) {
-                Image(systemName: "speaker.fill")
-                    .foregroundColor(.white.opacity(0.5))
-                    .font(.system(size: 12))
+            // Volume / Server DAC / Jukebox Gain Slider
+            VStack(spacing: 4) {
+                if playerVM.isJukeboxMode {
+                    HStack(spacing: 4) {
+                        Image(systemName: playerVM.serverVolumeActive ? "hifispeaker.fill" : "server.rack")
+                            .font(.system(size: 10))
+                        Text(playerVM.serverVolumeActive
+                             ? "DAC: \(playerVM.serverVolumeDeviceName ?? "Server Master Volume")"
+                             : "Server Jukebox Volume")
+                            .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(.white.opacity(0.55))
+                }
 
-                Slider(
-                    value: Binding(
-                        get: { isDraggingVolume ? dragVolumeValue : playerVM.volume },
-                        set: { newVal in
-                            isDraggingVolume = true
-                            dragVolumeValue = newVal
-                            if playerVM.isJukeboxMode {
+                HStack(spacing: 12) {
+                    Image(systemName: "speaker.fill")
+                        .foregroundColor(.white.opacity(0.5))
+                        .font(.system(size: 12))
+
+                    Slider(
+                        value: Binding(
+                            get: { isDraggingVolume ? dragVolumeValue : playerVM.volume },
+                            set: { newVal in
+                                isDraggingVolume = true
+                                dragVolumeValue = newVal
                                 playerVM.setVolume(newVal)
                             }
+                        ),
+                        in: 0...1,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                playerVM.setVolume(dragVolumeValue)
+                                isDraggingVolume = false
+                            }
                         }
-                    ),
-                    in: 0...1,
-                    onEditingChanged: { editing in
-                        if !editing {
-                            playerVM.setVolume(dragVolumeValue)
-                            isDraggingVolume = false
-                        }
-                    }
-                )
-                .tint(.white.opacity(0.85))
+                    )
+                    .tint(.white.opacity(0.85))
 
-                Image(systemName: "speaker.wave.3.fill")
-                    .foregroundColor(.white.opacity(0.5))
-                    .font(.system(size: 12))
+                    Image(systemName: "speaker.wave.3.fill")
+                        .foregroundColor(.white.opacity(0.5))
+                        .font(.system(size: 12))
+                }
+                .padding(.horizontal, 28)
             }
-            .padding(.horizontal, 28)
         }
     }
 
