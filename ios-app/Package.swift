@@ -2,20 +2,20 @@
 import PackageDescription
 
 let package = Package(
-    name: "ArpeggiCast",
+    name: "SubMusic",
     platforms: [
         .iOS(.v16)
     ],
     products: [
         .library(
-            name: "ArpeggiCast",
-            targets: ["ArpeggiCast"]
+            name: "SubMusic",
+            targets: ["SubMusic"]
         )
     ],
     targets: [
         .target(
-            name: "ArpeggiCast",
-            path: "ArpeggiCast"
+            name: "SubMusic",
+            path: "SubMusic"
         )
     ]
 )

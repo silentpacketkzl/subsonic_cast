@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor
 @main
-struct ArpeggiCastApp: App {
+struct SubMusicApp: App {
     @StateObject private var libraryVM: LibraryViewModel
     @StateObject private var playerVM: PlayerViewModel
 
