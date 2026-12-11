@@ -20,7 +20,12 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var isNowPlayingSheetPresented: Bool = false
     @Published public var isDevicePickerPresented: Bool = false
     @Published public var isSignalPathPresented: Bool = false
+    @Published public var isEQSheetPresented: Bool = false
     @Published public var inspectedSong: Song?
+
+    @Published public var eqState: EQState = EQState()
+    @Published public var isEQSyncing: Bool = false
+    @Published public var eqError: String? = nil
 
     @Published public var currentLyrics: SongLyrics?
     @Published public var isLoadingLyrics: Bool = false
@@ -49,6 +54,7 @@ public final class PlayerViewModel: ObservableObject {
     private var listenTimer: Timer?
     private var shuffleHistory: [Int] = []
     private var serverVolumeDebounceTask: Task<Void, Never>?
+    private var eqDebounceTask: Task<Void, Never>?
 
     public var isJukeboxMode: Bool {
         return outputMode == .jukebox
@@ -825,13 +831,24 @@ public final class PlayerViewModel: ObservableObject {
                 iconName: "cpu",
                 tier: sourceTier
             ))
+            if eqState.enabled {
+                let activeBands = eqState.bands.filter { $0.enabled && abs($0.gain) >= 0.05 }.count
+                nodes.append(SignalPathNode(
+                    id: "jukebox-eq",
+                    stage: "PARAMETRIC EQ",
+                    title: "mpv lavfi DSP (\(eqState.activePreset))",
+                    detail: String(format: "%d active band(s) • Preamp %+.1f dB", activeBands, eqState.preamp),
+                    iconName: "slider.horizontal.3",
+                    tier: .enhanced
+                ))
+            }
             nodes.append(SignalPathNode(
                 id: "jukebox-out",
                 stage: "OUTPUT",
                 title: "Server DAC / Audio Hardware",
                 detail: "Gain \(Int((jukeboxService.gain * 100).rounded()))%",
                 iconName: "hifispeaker.2.fill",
-                tier: sourceTier
+                tier: eqState.enabled ? .enhanced : sourceTier
             ))
             return nodes
         }
@@ -912,6 +929,7 @@ public final class PlayerViewModel: ObservableObject {
             outputMode = .jukebox
             jukeboxService.setActiveMode(true)
             refreshServerVolumeIfNeeded()
+            refreshEQ()
             if !queue.isEmpty && (wasPlaying || activeSong != nil) {
                 jukeboxService.playQueue(
                     queue,
@@ -927,5 +945,107 @@ public final class PlayerViewModel: ObservableObject {
 
     public func reconnectServicesAfterSettingsChange() {
         jukeboxService.startMonitoring()
+    }
+
+    // MARK: - Jukebox Parametric EQ
+
+    public func refreshEQ() {
+        guard subsonicService.isConfigured else { return }
+        isEQSyncing = true
+        eqError = nil
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.isEQSyncing = false }
+            do {
+                let state = try await self.subsonicService.getJukeboxEQ()
+                self.eqState = state
+            } catch {
+                self.eqError = error.localizedDescription
+            }
+        }
+    }
+
+    public func pushEQDebounced() {
+        eqDebounceTask?.cancel()
+        let snapshot = eqState
+        eqDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            do {
+                let updated = try await self.subsonicService.setJukeboxEQ(snapshot)
+                self.eqState = updated
+                self.eqError = nil
+            } catch {
+                self.eqError = error.localizedDescription
+            }
+        }
+    }
+
+    public func toggleEQEnabled() {
+        eqState.enabled.toggle()
+        pushEQDebounced()
+    }
+
+    public func applyEQPreset(_ name: String) {
+        isEQSyncing = true
+        eqError = nil
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.isEQSyncing = false }
+            do {
+                let updated = try await self.subsonicService.setJukeboxEQPreset(name)
+                self.eqState = updated
+            } catch {
+                self.eqError = error.localizedDescription
+            }
+        }
+    }
+
+    public func saveEQPreset(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isEQSyncing = true
+        eqError = nil
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.isEQSyncing = false }
+            do {
+                _ = try await self.subsonicService.setJukeboxEQ(self.eqState)
+                let updated = try await self.subsonicService.saveJukeboxEQPreset(trimmed)
+                self.eqState = updated
+            } catch {
+                self.eqError = error.localizedDescription
+            }
+        }
+    }
+
+    public func deleteEQPreset(_ name: String) {
+        isEQSyncing = true
+        eqError = nil
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.isEQSyncing = false }
+            do {
+                let updated = try await self.subsonicService.deleteJukeboxEQPreset(name)
+                self.eqState = updated
+            } catch {
+                self.eqError = error.localizedDescription
+            }
+        }
+    }
+
+    public func resetEQ() {
+        isEQSyncing = true
+        eqError = nil
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.isEQSyncing = false }
+            do {
+                let updated = try await self.subsonicService.resetJukeboxEQ()
+                self.eqState = updated
+            } catch {
+                self.eqError = error.localizedDescription
+            }
+        }
     }
 }

@@ -309,8 +309,8 @@ public struct NowPlayingSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Clean Monochrome Bottom Action Bar (Lyrics | Output | Queue)
-                HStack(spacing: 48) {
+                // Clean Monochrome Bottom Action Bar (Lyrics | Output | EQ | Queue)
+                HStack(spacing: 32) {
                     Button(action: {
                         HapticFeedback.tap(intensity: 0.55)
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -339,6 +339,18 @@ public struct NowPlayingSheet: View {
 
                     Button(action: {
                         HapticFeedback.tap(intensity: 0.55)
+                        playerVM.isEQSheetPresented = true
+                    }) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(playerVM.eqState.enabled ? .black : .white.opacity(0.78))
+                            .frame(width: 42, height: 34)
+                            .background(playerVM.eqState.enabled ? Color.white : Color.clear)
+                            .cornerRadius(10)
+                    }
+
+                    Button(action: {
+                        HapticFeedback.tap(intensity: 0.55)
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                             panelMode = (panelMode == .queue) ? .player : .queue
                         }
@@ -360,12 +372,18 @@ public struct NowPlayingSheet: View {
         .sheet(isPresented: $playerVM.isSignalPathPresented) {
             SignalPathSheet()
         }
+        .sheet(isPresented: $playerVM.isEQSheetPresented) {
+            ParametricEQView()
+        }
         .sheet(item: $playerVM.inspectedSong) { inspected in
             SongDetailSheet(song: inspected)
         }
         .onAppear {
             dragVolumeValue = playerVM.volume
             playerVM.refreshServerVolumeIfNeeded()
+            if playerVM.isJukeboxMode {
+                playerVM.refreshEQ()
+            }
             if let s = song {
                 playerVM.colorExtractor.updateColors(from: s.coverArt)
                 playerVM.loadLyricsIfNeeded(for: s)

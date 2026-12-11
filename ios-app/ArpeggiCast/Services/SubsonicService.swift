@@ -878,6 +878,139 @@ public final class SubsonicService: ObservableObject {
         return parseJukeboxState(from: sub, containerKey: "jukeboxStatus")
     }
 
+    // MARK: - Jukebox Parametric EQ
+
+    public func getJukeboxEQ() async throws -> EQState {
+        let sub = try await requestSubsonic(endpoint: "jukeboxEQ", queryPairs: [("action", "get")])
+        return parseJukeboxEQ(from: sub)
+    }
+
+    public func setJukeboxEQ(_ state: EQState) async throws -> EQState {
+        guard isConfigured else { throw SubsonicError.notConfigured }
+        guard let url = buildUrl(endpoint: "jukeboxEQ", queryPairs: [("action", "set")]) else {
+            throw SubsonicError.invalidURL
+        }
+
+        let payload: [String: Any] = [
+            "enabled": state.enabled,
+            "preamp": state.preamp,
+            "activePreset": state.activePreset,
+            "bands": state.bands.map { band in
+                [
+                    "id": band.id,
+                    "enabled": band.enabled,
+                    "type": band.type.rawValue,
+                    "freq": band.freq,
+                    "gain": band.gain,
+                    "q": band.q
+                ] as [String: Any]
+            }
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await session.data(for: request)
+        if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
+            throw SubsonicError.httpError(httpResponse.statusCode)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let subResponse = json["subsonic-response"] as? [String: Any] else {
+            throw SubsonicError.decodingError("Missing subsonic-response")
+        }
+        if let status = subResponse["status"] as? String, status != "ok" {
+            let errObj = subResponse["error"] as? [String: Any]
+            let code = errObj?["code"] as? Int ?? 0
+            let msg = errObj?["message"] as? String ?? "Unknown Subsonic error"
+            throw SubsonicError.apiError(code: code, message: msg)
+        }
+        return parseJukeboxEQ(from: subResponse)
+    }
+
+    public func setJukeboxEQPreset(_ presetName: String) async throws -> EQState {
+        let sub = try await requestSubsonic(
+            endpoint: "jukeboxEQ",
+            queryPairs: [("action", "setPreset"), ("preset", presetName)]
+        )
+        return parseJukeboxEQ(from: sub)
+    }
+
+    public func saveJukeboxEQPreset(_ presetName: String) async throws -> EQState {
+        let sub = try await requestSubsonic(
+            endpoint: "jukeboxEQ",
+            queryPairs: [("action", "savePreset"), ("preset", presetName)]
+        )
+        return parseJukeboxEQ(from: sub)
+    }
+
+    public func deleteJukeboxEQPreset(_ presetName: String) async throws -> EQState {
+        let sub = try await requestSubsonic(
+            endpoint: "jukeboxEQ",
+            queryPairs: [("action", "deletePreset"), ("preset", presetName)]
+        )
+        return parseJukeboxEQ(from: sub)
+    }
+
+    public func resetJukeboxEQ() async throws -> EQState {
+        let sub = try await requestSubsonic(endpoint: "jukeboxEQ", queryPairs: [("action", "reset")])
+        return parseJukeboxEQ(from: sub)
+    }
+
+    private func parseJukeboxEQ(from subResponse: [String: Any]) -> EQState {
+        guard let eqDict = subResponse["jukeboxEQ"] as? [String: Any] else {
+            return EQState()
+        }
+        let enabled = eqDict["enabled"] as? Bool ?? false
+        let preamp = (eqDict["preamp"] as? NSNumber)?.doubleValue ?? 0
+        let activePreset = eqDict["activePreset"] as? String ?? "Flat"
+        let filter = eqDict["filter"] as? String ?? ""
+
+        let bandDicts = extractDictArray(eqDict["bands"] ?? eqDict["band"])
+        let bands: [EQBand] = bandDicts.enumerated().map { idx, d in
+            let typeStr = d["type"] as? String ?? "peaking"
+            return EQBand(
+                id: (d["id"] as? NSNumber)?.intValue ?? (idx + 1),
+                enabled: d["enabled"] as? Bool ?? true,
+                type: EQFilterType(rawValue: typeStr) ?? .peaking,
+                freq: (d["freq"] as? NSNumber)?.doubleValue ?? 1000,
+                gain: (d["gain"] as? NSNumber)?.doubleValue ?? 0,
+                q: (d["q"] as? NSNumber)?.doubleValue ?? 1.2
+            )
+        }
+
+        let presetDicts = extractDictArray(eqDict["presets"] ?? eqDict["preset"])
+        let presets: [EQPreset] = presetDicts.map { p in
+            let pBands = extractDictArray(p["bands"] ?? p["band"]).enumerated().map { idx, d in
+                let typeStr = d["type"] as? String ?? "peaking"
+                return EQBand(
+                    id: (d["id"] as? NSNumber)?.intValue ?? (idx + 1),
+                    enabled: d["enabled"] as? Bool ?? true,
+                    type: EQFilterType(rawValue: typeStr) ?? .peaking,
+                    freq: (d["freq"] as? NSNumber)?.doubleValue ?? 1000,
+                    gain: (d["gain"] as? NSNumber)?.doubleValue ?? 0,
+                    q: (d["q"] as? NSNumber)?.doubleValue ?? 1.2
+                )
+            }
+            return EQPreset(
+                name: p["name"] as? String ?? "Preset",
+                builtIn: p["builtIn"] as? Bool ?? false,
+                preamp: (p["preamp"] as? NSNumber)?.doubleValue ?? 0,
+                bands: pBands
+            )
+        }
+
+        return EQState(
+            enabled: enabled,
+            preamp: preamp,
+            activePreset: activePreset,
+            filter: filter,
+            bands: bands.isEmpty ? EQState.defaultBands : bands,
+            presets: presets
+        )
+    }
+
     // MARK: - Stream & Cover Art URLs
 
     public func getStreamUrl(songId: String, quality: AudioQualityPreset? = nil) -> URL? {
