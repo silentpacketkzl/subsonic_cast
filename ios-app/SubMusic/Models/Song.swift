@@ -1,5 +1,10 @@
 import Foundation
 
+public enum TrackSource: String, Codable, Hashable {
+    case navidrome
+    case youtube
+}
+
 public struct Song: Identifiable, Codable, Hashable {
     public let id: String
     public let title: String
@@ -25,12 +30,13 @@ public struct Song: Identifiable, Codable, Hashable {
     public let contentType: String?
     public let musicBrainzId: String?
     public let createdAt: Date?
+    public let source: TrackSource
     public let youtubeVideoId: String?
     public let isVideo: Bool
     public let videoResolutionLabel: String?
 
     public var isYouTubeStream: Bool {
-        youtubeVideoId != nil || id.hasPrefix("yt:")
+        source == .youtube || youtubeVideoId != nil || id.hasPrefix("yt:")
     }
 
     public var formattedDuration: String {
@@ -110,6 +116,7 @@ public struct Song: Identifiable, Codable, Hashable {
         contentType: String? = nil,
         musicBrainzId: String? = nil,
         createdAt: Date? = nil,
+        source: TrackSource? = nil,
         youtubeVideoId: String? = nil,
         isVideo: Bool = false,
         videoResolutionLabel: String? = nil
@@ -138,8 +145,51 @@ public struct Song: Identifiable, Codable, Hashable {
         self.contentType = contentType
         self.musicBrainzId = musicBrainzId
         self.createdAt = createdAt
+        self.source = source ?? ((youtubeVideoId != nil || id.hasPrefix("yt:")) ? .youtube : .navidrome)
         self.youtubeVideoId = youtubeVideoId
         self.isVideo = isVideo
         self.videoResolutionLabel = videoResolutionLabel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, artist, artistId, album, albumId, duration, track, discNumber
+        case year, genre, coverArt, streamUrl, suffix, bitRate, bitDepth, samplingRate
+        case channelCount, playCount, starred, sizeBytes, contentType, musicBrainzId
+        case createdAt, source, youtubeVideoId, isVideo, videoResolutionLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedId = try c.decode(String.self, forKey: .id)
+        let decodedYtId = try c.decodeIfPresent(String.self, forKey: .youtubeVideoId)
+        self.id = decodedId
+        self.title = try c.decode(String.self, forKey: .title)
+        self.artist = try c.decode(String.self, forKey: .artist)
+        self.artistId = try c.decodeIfPresent(String.self, forKey: .artistId)
+        self.album = try c.decodeIfPresent(String.self, forKey: .album)
+        self.albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
+        self.duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 0
+        self.track = try c.decodeIfPresent(Int.self, forKey: .track)
+        self.discNumber = try c.decodeIfPresent(Int.self, forKey: .discNumber)
+        self.year = try c.decodeIfPresent(Int.self, forKey: .year)
+        self.genre = try c.decodeIfPresent(String.self, forKey: .genre)
+        self.coverArt = try c.decodeIfPresent(String.self, forKey: .coverArt)
+        self.streamUrl = try c.decodeIfPresent(URL.self, forKey: .streamUrl)
+        self.suffix = try c.decodeIfPresent(String.self, forKey: .suffix)
+        self.bitRate = try c.decodeIfPresent(Int.self, forKey: .bitRate)
+        self.bitDepth = try c.decodeIfPresent(Int.self, forKey: .bitDepth)
+        self.samplingRate = try c.decodeIfPresent(Int.self, forKey: .samplingRate)
+        self.channelCount = try c.decodeIfPresent(Int.self, forKey: .channelCount)
+        self.playCount = try c.decodeIfPresent(Int.self, forKey: .playCount)
+        self.starred = try c.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+        self.sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes)
+        self.contentType = try c.decodeIfPresent(String.self, forKey: .contentType)
+        self.musicBrainzId = try c.decodeIfPresent(String.self, forKey: .musicBrainzId)
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+        self.youtubeVideoId = decodedYtId
+        self.source = try c.decodeIfPresent(TrackSource.self, forKey: .source)
+            ?? ((decodedYtId != nil || decodedId.hasPrefix("yt:")) ? .youtube : .navidrome)
+        self.isVideo = try c.decodeIfPresent(Bool.self, forKey: .isVideo) ?? false
+        self.videoResolutionLabel = try c.decodeIfPresent(String.self, forKey: .videoResolutionLabel)
     }
 }

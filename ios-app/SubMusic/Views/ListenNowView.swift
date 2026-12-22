@@ -3,6 +3,7 @@ import SwiftUI
 public struct ListenNowView: View {
     @EnvironmentObject var libraryVM: LibraryViewModel
     @EnvironmentObject var playerVM: PlayerViewModel
+    @ObservedObject private var ytAccount = YouTubeAccountService.shared
 
     public var body: some View {
         NavigationStack {
@@ -10,6 +11,9 @@ public struct ListenNowView: View {
                 VStack(alignment: .leading, spacing: 26) {
                     // Jukebox Quick Control Banner
                     jukeboxBanner
+
+                    // YouTube Music Hub & Playlists (moved into Home / Listen Now)
+                    youtubeHomeSection
 
                     // Made For You Smart Mixes
                     if !libraryVM.smartMixPresets.isEmpty {
@@ -167,6 +171,95 @@ public struct ListenNowView: View {
             playerVM.isDevicePickerPresented = true
         }
         .padding(.horizontal)
+    }
+
+    private var youtubeHomeSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("YouTube Music")
+                    .font(.title2.bold())
+                Spacer()
+                NavigationLink(destination: YouTubeView()) {
+                    HStack(spacing: 4) {
+                        Text("Open")
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundColor(.pink)
+                }
+            }
+            .padding(.horizontal)
+
+            NavigationLink(destination: YouTubeView()) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.red, Color.pink],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 52, height: 52)
+                        Image(systemName: "play.tv.fill")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("YouTube Videos & Playlists")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.primary)
+                        Text(ytAccount.isSignedIn
+                             ? "\(ytAccount.accountName ?? "Connected") • \(ytAccount.playlists.count) playlist(s)"
+                             : "4K Video & Hi-Res Audio • Background Playback")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.secondary)
+                }
+                .padding(12)
+                .background(Color.white.opacity(0.06))
+                .cornerRadius(14)
+                .padding(.horizontal)
+            }
+            .buttonStyle(.plain)
+
+            if ytAccount.isSignedIn && !ytAccount.playlists.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 14) {
+                        ForEach(ytAccount.playlists) { playlist in
+                            NavigationLink(destination: YouTubePlaylistDetailView(playlist: playlist)) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ArtworkImage(urlString: playlist.thumbnailURL, cornerRadius: 12, fallbackIcon: "music.note.list")
+                                        .frame(width: 136, height: 136)
+                                    Text(playlist.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                        .frame(width: 136, alignment: .leading)
+                                    Text("\(playlist.itemCount) tracks")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .frame(width: 136, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        }
     }
 
     private func albumCarousel(title: String, albums: [Album]) -> some View {

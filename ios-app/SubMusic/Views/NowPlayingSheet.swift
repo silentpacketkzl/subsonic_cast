@@ -187,6 +187,26 @@ public struct NowPlayingSheet: View {
         case queue
     }
 
+    private enum NowPlayingSubSheet: Identifiable {
+        case signalPath
+        case devicePicker
+        case eq
+        case songDetail(Song)
+        case youtubeComments
+        case addToYouTubePlaylist(videoId: String, title: String)
+
+        var id: String {
+            switch self {
+            case .signalPath: return "signalPath"
+            case .devicePicker: return "devicePicker"
+            case .eq: return "eq"
+            case .songDetail(let s): return "song-\(s.id)"
+            case .youtubeComments: return "youtubeComments"
+            case .addToYouTubePlaylist(let vid, _): return "addYT-\(vid)"
+            }
+        }
+    }
+
     @EnvironmentObject var playerVM: PlayerViewModel
     @EnvironmentObject var cacheService: OfflineCacheService
     @EnvironmentObject var networkMonitor: NetworkMonitorService
@@ -197,8 +217,8 @@ public struct NowPlayingSheet: View {
     @State private var dragVolumeValue: Float = 0.8
     @State private var artworkDragOffset: CGFloat = 0
     @State private var isTransitioningArtwork: Bool = false
-    @State private var showVideoSurface: Bool = true
     @State private var isFullscreenVideoPresented: Bool = false
+    @State private var activeSubSheet: NowPlayingSubSheet? = nil
 
     private let artworkSize: CGFloat = 280
     private let carouselStep: CGFloat = 310
@@ -247,7 +267,7 @@ public struct NowPlayingSheet: View {
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
 
-                // Minimal Top Bar
+                // Minimal Top Bar (Source-Aware: YouTube gets Video/Audio-Only toggle pill)
                 HStack {
                     Button(action: { dismiss() }) {
                         Image(systemName: "chevron.down")
@@ -256,6 +276,44 @@ public struct NowPlayingSheet: View {
                             .frame(width: 36, height: 36)
                     }
                     Spacer()
+
+                    if song?.source == .youtube {
+                        HStack(spacing: 0) {
+                            Button(action: {
+                                HapticFeedback.tap(intensity: 0.45)
+                                playerVM.setYouTubeAudioOnlyMode(true)
+                            }) {
+                                Text("Song")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(playerVM.youtubeAudioOnlyMode ? .black : .white.opacity(0.85))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .background(playerVM.youtubeAudioOnlyMode ? Color.white : Color.clear)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button(action: {
+                                HapticFeedback.tap(intensity: 0.45)
+                                playerVM.setYouTubeAudioOnlyMode(false)
+                            }) {
+                                Text("Video")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(!playerVM.youtubeAudioOnlyMode ? .black : .white.opacity(0.85))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .background(!playerVM.youtubeAudioOnlyMode ? Color.white : Color.clear)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(3)
+                        .background(Color.white.opacity(0.16))
+                        .clipShape(Capsule())
+
+                        Spacer()
+                        Color.clear.frame(width: 36, height: 36)
+                    }
                 }
                 .padding(.horizontal, 20)
 
@@ -329,7 +387,7 @@ public struct NowPlayingSheet: View {
 
                     Button(action: {
                         HapticFeedback.tap(intensity: 0.55)
-                        playerVM.isDevicePickerPresented = true
+                        activeSubSheet = .devicePicker
                     }) {
                         Image(systemName: outputIconName)
                             .font(.system(size: 19, weight: .semibold))
@@ -341,7 +399,7 @@ public struct NowPlayingSheet: View {
 
                     Button(action: {
                         HapticFeedback.tap(intensity: 0.55)
-                        playerVM.isEQSheetPresented = true
+                        activeSubSheet = .eq
                     }) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 19, weight: .semibold))
@@ -368,17 +426,21 @@ public struct NowPlayingSheet: View {
                 .padding(.bottom, 16)
             }
         }
-        .sheet(isPresented: $playerVM.isDevicePickerPresented) {
-            DevicePickerSheet()
-        }
-        .sheet(isPresented: $playerVM.isSignalPathPresented) {
-            SignalPathSheet()
-        }
-        .sheet(isPresented: $playerVM.isEQSheetPresented) {
-            ParametricEQView()
-        }
-        .sheet(item: $playerVM.inspectedSong) { inspected in
-            SongDetailSheet(song: inspected)
+        .sheet(item: $activeSubSheet) { sheet in
+            switch sheet {
+            case .signalPath:
+                SignalPathSheet()
+            case .devicePicker:
+                DevicePickerSheet()
+            case .eq:
+                ParametricEQView()
+            case .songDetail(let inspected):
+                SongDetailSheet(song: inspected)
+            case .youtubeComments:
+                YouTubeCommentsDrawerView()
+            case .addToYouTubePlaylist(let videoId, let title):
+                AddToYouTubePlaylistSheet(videoId: videoId, title: title)
+            }
         }
         .onAppear {
             dragVolumeValue = playerVM.volume
@@ -392,17 +454,10 @@ public struct NowPlayingSheet: View {
             }
         }
         .fullScreenCover(isPresented: $isFullscreenVideoPresented) {
-            ZStack(alignment: .topTrailing) {
-                Color.black.ignoresSafeArea()
-                YouTubeFullscreenPlayerView(player: playerVM.localPlayer.activePlayer)
-                    .ignoresSafeArea()
-                Button(action: { isFullscreenVideoPresented = false }) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundColor(.white.opacity(0.85))
-                        .padding(18)
-                }
-            }
+            YouTubeFullscreenPlayerContainer(
+                player: playerVM.localPlayer.activePlayer,
+                onDismiss: { isFullscreenVideoPresented = false }
+            )
         }
     }
 
@@ -411,8 +466,9 @@ public struct NowPlayingSheet: View {
             Spacer(minLength: 4)
 
             if let current = song {
-                if current.isYouTubeStream && current.isVideo && showVideoSurface {
-                    ZStack(alignment: .topTrailing) {
+                if current.source == .youtube && !playerVM.youtubeAudioOnlyMode {
+                    // YouTube Video Surface + Overlay Controls (Quality Menu, Captions, Fullscreen/Landscape Rotate)
+                    ZStack(alignment: .bottomTrailing) {
                         YouTubeVideoLayerView(player: playerVM.localPlayer.activePlayer)
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
                             .frame(maxWidth: .infinity)
@@ -420,20 +476,53 @@ public struct NowPlayingSheet: View {
                             .shadow(color: .black.opacity(0.45), radius: 14, y: 8)
 
                         HStack(spacing: 8) {
-                            Button(action: { showVideoSurface = false }) {
-                                Image(systemName: "photo")
-                                    .font(.system(size: 13, weight: .semibold))
+                            // Video Quality Menu Popover (4K down to all available qualities)
+                            Menu {
+                                ForEach(playerVM.youtubeAvailableQualities) { option in
+                                    Button {
+                                        playerVM.selectYouTubeVideoQuality(option)
+                                    } label: {
+                                        HStack {
+                                            Text(option.label)
+                                            if playerVM.selectedYouTubeQuality == option {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(playerVM.selectedYouTubeQuality.label)
+                                    .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(Capsule())
+                            }
+
+                            // Captions / Subtitles Toggle
+                            Button(action: {
+                                HapticFeedback.tap(intensity: 0.45)
+                                playerVM.toggleYouTubeCaptions()
+                            }) {
+                                Image(systemName: playerVM.youtubeCaptionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(playerVM.youtubeCaptionsEnabled ? .yellow : .white)
                                     .padding(8)
-                                    .background(Color.black.opacity(0.6))
+                                    .background(Color.black.opacity(0.68))
                                     .clipShape(Circle())
                             }
-                            Button(action: { isFullscreenVideoPresented = true }) {
+
+                            // Fullscreen + Landscape Rotation Button
+                            Button(action: {
+                                HapticFeedback.tap(intensity: 0.5)
+                                isFullscreenVideoPresented = true
+                            }) {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(.white)
                                     .padding(8)
-                                    .background(Color.black.opacity(0.6))
+                                    .background(Color.black.opacity(0.68))
                                     .clipShape(Circle())
                             }
                         }
@@ -442,67 +531,141 @@ public struct NowPlayingSheet: View {
                     .padding(.horizontal, 18)
                     .frame(height: artworkSize)
                 } else {
-                    // Smooth 3-Card Adjacent Artwork Carousel
-                    ZStack(alignment: .topTrailing) {
-                        artworkCarousel(current: current)
-                        if current.isYouTubeStream && current.isVideo {
-                            Button(action: { showVideoSurface = true }) {
-                                Label("Video", systemImage: "play.tv.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color.black.opacity(0.65))
-                                    .clipShape(Capsule())
-                            }
-                            .padding(12)
-                        }
-                    }
+                    // Pure Artwork Carousel (Navidrome always, or YouTube when in Audio-Only mode)
+                    artworkCarousel(current: current)
                 }
 
-                // Below Album Art: Favorite (Left) | Format & Bitrate (Middle) | Song Info (Right)
-                HStack(spacing: 10) {
-                    Button(action: {
-                        HapticFeedback.tap()
-                        playerVM.toggleStar(song: current)
-                    }) {
-                        Image(systemName: playerVM.isStarred(current) ? "heart.fill" : "heart")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(playerVM.isStarred(current) ? .white : .white.opacity(0.7))
-                            .frame(width: 36, height: 36)
-                    }
-
-                    Spacer()
-
-                    Button(action: {
-                        HapticFeedback.tap(intensity: 0.5)
-                        playerVM.isSignalPathPresented = true
-                    }) {
-                        Text(streamBadgeText(for: current))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.9))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                // Source-Aware Action Row below Artwork / Video
+                if current.source == .youtube {
+                    HStack(spacing: 10) {
+                        // Like Button + Count
+                        Button(action: {
+                            HapticFeedback.tap()
+                            playerVM.toggleYouTubeLike()
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: playerVM.youtubeIsLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                                    .font(.system(size: 14, weight: .semibold))
+                                if let likes = playerVM.youtubeLikeCountText, !likes.isEmpty {
+                                    Text(likes)
+                                        .font(.caption.weight(.semibold))
+                                } else {
+                                    Text("Like")
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .foregroundColor(playerVM.youtubeIsLiked ? .pink : .white.opacity(0.9))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(Color.white.opacity(0.14))
                             .clipShape(Capsule())
-                    }
+                        }
+                        .buttonStyle(.plain)
 
-                    Spacer()
+                        // Comments Drawer Button
+                        Button(action: {
+                            HapticFeedback.tap(intensity: 0.5)
+                            activeSubSheet = .youtubeComments
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "text.bubble")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(playerVM.youtubeComments.isEmpty ? "Comments" : "\(playerVM.youtubeComments.count)")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
 
-                    Button(action: {
-                        HapticFeedback.tap(intensity: 0.5)
-                        playerVM.inspectedSong = current
-                    }) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.75))
-                            .frame(width: 36, height: 36)
+                        Spacer()
+
+                        // Hi-Res / Signal Path Badge (tappable)
+                        Button(action: {
+                            HapticFeedback.tap(intensity: 0.5)
+                            activeSubSheet = .signalPath
+                        }) {
+                            Text(streamBadgeText(for: current))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.9))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        // Add to YouTube Playlist
+                        if let vid = current.youtubeVideoId {
+                            Button(action: {
+                                HapticFeedback.tap(intensity: 0.5)
+                                activeSubSheet = .addToYouTubePlaylist(videoId: vid, title: current.title)
+                            }) {
+                                Image(systemName: "text.badge.plus")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.85))
+                                    .frame(width: 34, height: 34)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 2)
+                } else {
+                    // Pure Navidrome Audio Row: Favorite (Left) | Hi-Res Signal Path Badge (Middle) | Song Info (Right)
+                    HStack(spacing: 10) {
+                        Button(action: {
+                            HapticFeedback.tap()
+                            playerVM.toggleStar(song: current)
+                        }) {
+                            Image(systemName: playerVM.isStarred(current) ? "heart.fill" : "heart")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(playerVM.isStarred(current) ? .white : .white.opacity(0.7))
+                                .frame(width: 36, height: 36)
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        Button(action: {
+                            HapticFeedback.tap(intensity: 0.5)
+                            activeSubSheet = .signalPath
+                        }) {
+                            Text(streamBadgeText(for: current))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.9))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        Button(action: {
+                            HapticFeedback.tap(intensity: 0.5)
+                            activeSubSheet = .songDetail(current)
+                        }) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.75))
+                                .frame(width: 36, height: 36)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 26)
+                    .padding(.top, 2)
                 }
-                .padding(.horizontal, 26)
-                .padding(.top, 2)
             } else {
                 ArtworkImage(urlString: nil, cornerRadius: 18)
                     .frame(width: 270, height: 270)

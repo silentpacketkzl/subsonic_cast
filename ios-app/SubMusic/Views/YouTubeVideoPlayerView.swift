@@ -89,7 +89,62 @@ public struct YouTubeVideoLayerView: UIViewRepresentable {
     }
 }
 
-/// Native `AVPlayerViewController` sheet for fullscreen 4K playback + Picture-in-Picture + AirPlay.
+/// Native `AVPlayerViewController` fullscreen container that automatically rotates
+/// to landscape on enter and restores portrait on exit without clipping player controls.
+public struct YouTubeFullscreenPlayerContainer: View {
+    public let player: AVPlayer?
+    public let onDismiss: () -> Void
+
+    public init(player: AVPlayer?, onDismiss: @escaping () -> Void) {
+        self.player = player
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+
+            YouTubeFullscreenPlayerView(player: player)
+                .ignoresSafeArea()
+
+            // Safe-area-respecting close + rotate pill so AVPlayerViewController bottom/side controls are never clipped
+            HStack(spacing: 12) {
+                Button(action: {
+                    OrientationManager.shared.restorePortrait()
+                    onDismiss()
+                }) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.6))
+                        .clipShape(Circle())
+                }
+
+                Button(action: {
+                    OrientationManager.shared.toggleFullscreenOrientation()
+                }) {
+                    Image(systemName: "rotate.right")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.6))
+                        .clipShape(Circle())
+                }
+            }
+            .padding(.top, 12)
+            .padding(.leading, 16)
+        }
+        .statusBarHidden(true)
+        .onAppear {
+            OrientationManager.shared.enterLandscapeFullscreen()
+        }
+        .onDisappear {
+            OrientationManager.shared.restorePortrait()
+        }
+    }
+}
+
 public struct YouTubeFullscreenPlayerView: UIViewControllerRepresentable {
     public let player: AVPlayer?
 
@@ -103,6 +158,7 @@ public struct YouTubeFullscreenPlayerView: UIViewControllerRepresentable {
         controller.allowsPictureInPicturePlayback = true
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         controller.entersFullScreenWhenPlaybackBegins = false
+        controller.showsPlaybackControls = true
         return controller
     }
 

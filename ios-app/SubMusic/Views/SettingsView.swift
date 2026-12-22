@@ -8,6 +8,7 @@ public struct SettingsView: View {
     @EnvironmentObject var integrations: ExternalIntegrationsService
     @EnvironmentObject var logger: DiagnosticLogger
     @ObservedObject private var ytService = OpenTubeXYouTubeService.shared
+    @ObservedObject private var ytAccount = YouTubeAccountService.shared
 
     @State private var serverUrl: String = ""
     @State private var username: String = ""
@@ -143,6 +144,48 @@ public struct SettingsView: View {
 
             Toggle("Background & Lock-Screen Playback", isOn: $ytService.backgroundPlaybackEnabled)
                 .tint(.pink)
+        }
+
+        Section(
+            header: Text("YouTube Account (OAuth 2.0)"),
+            footer: Text("Optional: Sign in with Google (youtube.readonly & youtube scopes) to sync existing YouTube playlists, create new ones, and like tracks.")
+        ) {
+            TextField("Google iOS OAuth Client ID", text: $ytAccount.oauthClientId)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+
+            if ytAccount.isSignedIn {
+                HStack {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                    Text(ytAccount.accountName ?? "Signed in to YouTube")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(ytAccount.playlists.count) playlists")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Button("Refresh YouTube Playlists") {
+                    Task { await ytAccount.refreshProfileAndPlaylists() }
+                }
+
+                Button("Sign Out of YouTube", role: .destructive) {
+                    ytAccount.signOut()
+                }
+            } else {
+                Button("Sign in with Google") {
+                    Task { try? await ytAccount.signIn() }
+                }
+                .foregroundColor(.pink)
+                .fontWeight(.semibold)
+            }
+
+            if let err = ytAccount.lastError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
         }
 
         // 3. Offline Caching & Downloads

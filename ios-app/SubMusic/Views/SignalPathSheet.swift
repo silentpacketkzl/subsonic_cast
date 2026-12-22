@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct SignalPathSheet: View {
     @EnvironmentObject var playerVM: PlayerViewModel
+    @EnvironmentObject var networkMonitor: NetworkMonitorService
     @Environment(\.dismiss) var dismiss
 
     private var nodes: [SignalPathNode] {
@@ -48,6 +49,47 @@ public struct SignalPathSheet: View {
                     .padding(14)
                     .background(Color.white.opacity(0.06))
                     .cornerRadius(14)
+
+                    // Active Bit-Depth / Sample-Rate Details & Quality Selector (for Navidrome)
+                    if let song = playerVM.displayedSong {
+                        let specs = playerVM.localPlayer.liveAudioSpecs
+                        let codec = (specs.codec ?? song.suffix ?? "AUDIO").uppercased()
+                        let bd = specs.bitDepth ?? song.bitDepth
+                        let sr = specs.sampleRateHz ?? song.samplingRate
+                        let br = specs.bitRateKbps ?? song.bitRate
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Active Stream Details")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.secondary)
+
+                            HStack(spacing: 10) {
+                                specChip(title: "Codec", value: codec)
+                                if let bd, bd > 0 {
+                                    specChip(title: "Bit Depth", value: "\(bd)-bit")
+                                }
+                                if let sr, sr > 0 {
+                                    specChip(title: "Sample Rate", value: String(format: "%.1f kHz", Double(sr) / 1000.0))
+                                }
+                                if let br, br > 0 {
+                                    specChip(title: "Bitrate", value: "\(br) kbps")
+                                }
+                            }
+
+                            if song.source == .navidrome && !playerVM.isPlayingFromOfflineCache {
+                                Picker("Stream Quality", selection: networkMonitor.connectionType == .cellular ? $networkMonitor.cellularQuality : $networkMonitor.wifiQuality) {
+                                    ForEach(AudioQualityPreset.allCases) { preset in
+                                        Text(preset.shortLabel).tag(preset)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .padding(.top, 4)
+                            }
+                        }
+                        .padding(14)
+                        .background(Color.white.opacity(0.05))
+                        .cornerRadius(14)
+                    }
 
                     // Signal Chain Pipeline Nodes
                     VStack(alignment: .leading, spacing: 0) {
@@ -108,6 +150,21 @@ public struct SignalPathSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func specChip(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.secondary)
+            Text(value)
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundColor(.primary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.white.opacity(0.08))
+        .cornerRadius(8)
     }
 
     private func tierColor(_ tier: SignalQualityTier) -> Color {

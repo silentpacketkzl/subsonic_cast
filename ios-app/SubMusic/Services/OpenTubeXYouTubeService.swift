@@ -27,13 +27,50 @@ public enum YouTubeStreamQuality: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    public var maxHeight: Int? {
+        switch self {
+        case .uhd4K: return 2160
+        case .hd1080p: return 1080
+        case .hd720p: return 720
+        case .audioOnly: return nil
+        }
+    }
+
     public var maxResolution: CGSize {
         switch self {
         case .uhd4K: return CGSize(width: 3840, height: 2160)
         case .hd1080p: return CGSize(width: 1920, height: 1080)
         case .hd720p: return CGSize(width: 1280, height: 720)
-        case .audioOnly: return .zero
+        case .audioOnly: return CGSize(width: 1, height: 1)
         }
+    }
+}
+
+public struct YouTubeVideoQualityOption: Identifiable, Hashable {
+    public let id: String
+    public let height: Int?
+    public let label: String
+
+    public static let auto = YouTubeVideoQualityOption(id: "auto", height: nil, label: "Auto (Best)")
+
+    public static func fromHeight(_ height: Int) -> YouTubeVideoQualityOption {
+        let label: String
+        switch height {
+        case 2160...: label = "4K (2160p)"
+        case 1440..<2160: label = "2K (1440p)"
+        case 1080..<1440: label = "1080p HD"
+        case 720..<1080: label = "720p HD"
+        case 480..<720: label = "480p"
+        case 360..<480: label = "360p"
+        default: label = "\(height)p"
+        }
+        return YouTubeVideoQualityOption(id: "h-\(height)", height: height, label: label)
+    }
+
+    public var maxResolution: CGSize {
+        guard let h = height else { return CGSize(width: 3840, height: 2160) }
+        let w = Int((Double(h) * 16.0 / 9.0).rounded())
+        return CGSize(width: w, height: h)
     }
 }
 
@@ -80,6 +117,27 @@ public struct YouTubeMediaItem: Identifiable, Hashable {
     }
 }
 
+public struct YouTubeComment: Identifiable, Hashable {
+    public let id: String
+    public let author: String
+    public let text: String
+    public let likeCount: String?
+    public let publishedText: String?
+
+    public init(id: String, author: String, text: String, likeCount: String? = nil, publishedText: String? = nil) {
+        self.id = id
+        self.author = author
+        self.text = text
+        self.likeCount = likeCount
+        self.publishedText = publishedText
+    }
+}
+
+public struct YouTubeEngagement {
+    public let likeCountText: String?
+    public let comments: [YouTubeComment]
+}
+
 public struct YouTubeResolvedStream {
     public let videoId: String
     public let title: String
@@ -95,6 +153,8 @@ public struct YouTubeResolvedStream {
     public let audioBitrateKbps: Int
     public let audioSampleRateHz: Int
     public let maxAvailableHeight: Int
+    public let availableHeights: [Int]
+    public let hasCaptions: Bool
 }
 
 public enum OpenTubeXError: LocalizedError {
@@ -201,7 +261,6 @@ public final class OpenTubeXYouTubeService: ObservableObject {
         lastError = nil
         defer { isSearching = false }
 
-        // If user pasted a direct YouTube link, resolve its metadata directly
         if let directId = extractVideoId(from: trimmed) {
             let resolved = try await resolveStream(videoId: directId, quality: preferredQuality)
             return [
@@ -342,13 +401,11 @@ public final class OpenTubeXYouTubeService: ObservableObject {
 
         let visitor = await fetchVisitorDataIfNeeded()
 
-        // 1. Primary: OpenTubeX VISIONOS Innertube client (provides 4K HLS manifest + direct adaptive audio without PO token or login)
         if let visionResponse = try? await requestPlayer(videoId: videoId, client: .visionOS, visitorData: visitor),
            let resolved = extractResolvedStream(from: visionResponse, videoId: videoId, quality: targetQuality) {
             return resolved
         }
 
-        // 2. Fallback: iOS Innertube client
         let iosResponse = try await requestPlayer(videoId: videoId, client: .ios, visitorData: visitor)
         if let resolved = extractResolvedStream(from: iosResponse, videoId: videoId, quality: targetQuality) {
             return resolved
@@ -363,12 +420,14 @@ public final class OpenTubeXYouTubeService: ObservableObject {
 
     public func makeSong(from item: YouTubeMediaItem, resolved: YouTubeResolvedStream, forceAudioOnly: Bool = false) -> Song {
         let isVideo = !forceAudioOnly && resolved.isVideo
-        let effectiveURL = (forceAudioOnly ? (resolved.audioOnlyURL ?? resolved.hlsURL ?? resolved.streamURL) : resolved.streamURL)
+        // Always prefer HLS manifest when available because it never fails with HTTP 403
+        // on YouTube Music tracks and supports seamless Video <-> Audio-Only track switching.
+        let effectiveURL = resolved.hlsURL ?? (forceAudioOnly ? (resolved.audioOnlyURL ?? resolved.streamURL) : resolved.streamURL)
         return Song(
             id: "yt:\(resolved.videoId)",
             title: resolved.title.isEmpty ? item.title : resolved.title,
             artist: resolved.author.isEmpty ? item.author : resolved.author,
-            album: "YouTube • OpenTubeX",
+            album: "YouTube Music",
             duration: resolved.durationSeconds > 0 ? resolved.durationSeconds : item.durationSeconds,
             coverArt: resolved.thumbnailURL.isEmpty ? item.thumbnailURL : resolved.thumbnailURL,
             streamUrl: effectiveURL,
@@ -377,12 +436,89 @@ public final class OpenTubeXYouTubeService: ObservableObject {
             bitDepth: 24,
             samplingRate: resolved.audioSampleRateHz > 0 ? resolved.audioSampleRateHz : 48000,
             channelCount: 2,
-            contentType: isVideo ? "application/x-mpegURL" : "audio/mp4",
+            contentType: resolved.hlsURL != nil ? "application/x-mpegURL" : "audio/mp4",
+            source: .youtube,
             youtubeVideoId: resolved.videoId,
             isVideo: isVideo,
-            videoResolutionLabel: forceAudioOnly ? "Hi-Res Audio" : resolved.resolutionLabel
+            videoResolutionLabel: forceAudioOnly ? "Audio Only" : resolved.resolutionLabel
         )
     }
+
+    // MARK: - Likes & Comments (Innertube /next)
+
+    public func fetchVideoEngagement(videoId: String) async -> YouTubeEngagement {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/next?prettyPrint=false") else {
+            return YouTubeEngagement(likeCountText: nil, comments: [])
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(InnertubeClient.visionOS.userAgent, forHTTPHeaderField: "User-Agent")
+
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20260623.01.00",
+                    "hl": "en",
+                    "gl": "US"
+                ]
+            ],
+            "videoId": videoId
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return YouTubeEngagement(likeCountText: nil, comments: [])
+        }
+
+        var likeText: String? = nil
+        var comments: [YouTubeComment] = []
+        extractEngagement(from: json, likeText: &likeText, comments: &comments)
+        return YouTubeEngagement(likeCountText: likeText, comments: comments)
+    }
+
+    private func extractEngagement(from node: Any, likeText: inout String?, comments: inout [YouTubeComment]) {
+        if let dict = node as? [String: Any] {
+            if likeText == nil,
+               let likeModel = dict["likeButtonViewModel"] as? [String: Any],
+               let toggleModel = likeModel["toggleButtonViewModel"] as? [String: Any],
+               let inner = toggleModel["toggleButtonViewModel"] as? [String: Any],
+               let defaultModel = inner["defaultButtonViewModel"] as? [String: Any],
+               let buttonModel = defaultModel["buttonViewModel"] as? [String: Any],
+               let title = buttonModel["title"] as? String, !title.isEmpty {
+                likeText = title
+            }
+            if likeText == nil,
+               let segmented = dict["segmentedLikeDislikeButtonRenderer"] as? [String: Any],
+               let likeBtn = segmented["likeButton"] as? [String: Any],
+               let toggle = likeBtn["toggleButtonRenderer"] as? [String: Any],
+               let title = extractText(from: toggle["defaultText"]) {
+                likeText = title
+            }
+            if let commentRenderer = dict["commentRenderer"] as? [String: Any],
+               let content = extractText(from: commentRenderer["contentText"]), !content.isEmpty {
+                let author = extractText(from: commentRenderer["authorText"]) ?? "YouTube User"
+                let likes = extractText(from: commentRenderer["voteCount"])
+                let published = extractText(from: commentRenderer["publishedTimeText"])
+                let cid = (commentRenderer["commentId"] as? String) ?? UUID().uuidString
+                if !comments.contains(where: { $0.id == cid }) {
+                    comments.append(YouTubeComment(id: cid, author: author, text: content, likeCount: likes, publishedText: published))
+                }
+            }
+            for value in dict.values {
+                extractEngagement(from: value, likeText: &likeText, comments: &comments)
+            }
+        } else if let array = node as? [Any] {
+            for element in array {
+                extractEngagement(from: element, likeText: &likeText, comments: &comments)
+            }
+        }
+    }
+
+    // MARK: - Innertube Internals
 
     private enum InnertubeClient {
         case visionOS
@@ -492,13 +628,16 @@ public final class OpenTubeXYouTubeService: ObservableObject {
         let thumbs = (details?["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
         let thumbnailURL = (thumbs?.last?["url"] as? String) ?? "https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg"
 
+        let captionsRoot = (json["captions"] as? [String: Any])?["playerCaptionsTracklistRenderer"] as? [String: Any]
+        let captionTracks = captionsRoot?["captionTracks"] as? [[String: Any]] ?? []
+        let hasCaptions = !captionTracks.isEmpty
+
         guard let streamingData = json["streamingData"] as? [String: Any] else { return nil }
         let hlsURL = (streamingData["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
 
         let adaptiveFormats = streamingData["adaptiveFormats"] as? [[String: Any]] ?? []
         let muxedFormats = streamingData["formats"] as? [[String: Any]] ?? []
 
-        // Find highest-bitrate AVPlayer-compatible audio stream (mp4a / AAC)
         let audioFormats = adaptiveFormats.filter { fmt in
             let mime = (fmt["mimeType"] as? String ?? "").lowercased()
             return mime.hasPrefix("audio/mp4") && (fmt["url"] as? String) != nil
@@ -511,39 +650,36 @@ public final class OpenTubeXYouTubeService: ObservableObject {
         let audioSampleRateHz = Int(bestAudio?["audioSampleRate"] as? String ?? "48000") ?? 48000
         let audioCodec = "AAC"
 
-        // Determine max available video height (up to 4K 2160p)
-        let maxHeight = adaptiveFormats.reduce(0) { best, fmt in
-            let h = fmt["height"] as? Int ?? 0
-            return max(best, h)
-        }
+        let rawHeights = adaptiveFormats.compactMap { $0["height"] as? Int }.filter { $0 >= 144 }
+        let uniqueHeights = Array(Set(rawHeights)).sorted(by: >)
+        let maxHeight = uniqueHeights.first ?? 1080
+        let availableHeights = uniqueHeights.isEmpty ? [2160, 1440, 1080, 720, 480, 360] : uniqueHeights
+
         let muxedURL = (muxedFormats.last?["url"] as? String).flatMap(URL.init(string:))
 
-        let isAudioOnly = (quality == .audioOnly)
-        let chosenURL: URL?
-        let resolutionLabel: String
-
-        if isAudioOnly {
-            chosenURL = audioOnlyURL ?? hlsURL ?? muxedURL
-            resolutionLabel = "Hi-Res Audio"
-        } else {
-            chosenURL = hlsURL ?? muxedURL ?? audioOnlyURL
-            if hlsURL != nil {
-                switch quality {
-                case .uhd4K:
-                    resolutionLabel = maxHeight >= 2160 ? "4K 2160p" : (maxHeight >= 1440 ? "1440p" : "1080p HD")
-                case .hd1080p:
-                    resolutionLabel = "1080p HD"
-                case .hd720p:
-                    resolutionLabel = "720p HD"
-                case .audioOnly:
-                    resolutionLabel = "Hi-Res Audio"
-                }
-            } else {
-                resolutionLabel = "720p MP4"
-            }
-        }
-
+        // Prefer HLS manifest even for audio-only (video tracks are disabled in AVPlayerItem)
+        // to avoid HTTP 403 PO-token rejections on direct adaptive audio URLs.
+        let chosenURL = hlsURL ?? muxedURL ?? audioOnlyURL
         guard let finalURL = chosenURL else { return nil }
+
+        let isAudioOnly = (quality == .audioOnly)
+        let resolutionLabel: String
+        if isAudioOnly {
+            resolutionLabel = "Audio Only"
+        } else if hlsURL != nil {
+            switch quality {
+            case .uhd4K:
+                resolutionLabel = maxHeight >= 2160 ? "4K 2160p" : (maxHeight >= 1440 ? "1440p" : "1080p HD")
+            case .hd1080p:
+                resolutionLabel = "1080p HD"
+            case .hd720p:
+                resolutionLabel = "720p HD"
+            case .audioOnly:
+                resolutionLabel = "Audio Only"
+            }
+        } else {
+            resolutionLabel = "720p MP4"
+        }
 
         return YouTubeResolvedStream(
             videoId: videoId,
@@ -559,7 +695,9 @@ public final class OpenTubeXYouTubeService: ObservableObject {
             audioCodec: audioCodec,
             audioBitrateKbps: audioBitrateKbps,
             audioSampleRateHz: audioSampleRateHz,
-            maxAvailableHeight: maxHeight
+            maxAvailableHeight: maxHeight,
+            availableHeights: availableHeights,
+            hasCaptions: hasCaptions
         )
     }
 }

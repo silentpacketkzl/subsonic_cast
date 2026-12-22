@@ -20,9 +20,19 @@ public final class LibraryViewModel: ObservableObject {
     @Published public var songSortAscending: Bool = true
 
     // Search tab
+    public enum SearchSourceFilter: String, CaseIterable, Identifiable {
+        case navidrome = "Navidrome"
+        case youtube = "YouTube Music"
+        public var id: String { rawValue }
+    }
+
+    @Published public var searchSource: SearchSourceFilter = .navidrome
     @Published public var searchResults: [Song] = []
     @Published public var searchAlbums: [Album] = []
     @Published public var searchArtists: [Artist] = []
+    @Published public var searchPlaylists: [Playlist] = []
+    @Published public var youtubeSearchResults: [YouTubeMediaItem] = []
+    @Published public var isSearchingYouTube: Bool = false
     @Published public var searchQuery: String = ""
 
     // Library tab contextual search (also driven from Now Playing artist/album click)
@@ -442,6 +452,24 @@ public final class LibraryViewModel: ObservableObject {
             searchResults = []
             searchAlbums = []
             searchArtists = []
+            searchPlaylists = []
+            youtubeSearchResults = []
+            return
+        }
+
+        // Filter Navidrome playlists locally
+        searchPlaylists = playlists.filter {
+            $0.name.localizedCaseInsensitiveContains(trimmed)
+        }
+
+        if searchSource == .youtube {
+            isSearchingYouTube = true
+            defer { isSearchingYouTube = false }
+            if let ytItems = try? await OpenTubeXYouTubeService.shared.search(query: trimmed) {
+                youtubeSearchResults = ytItems
+            } else {
+                youtubeSearchResults = []
+            }
             return
         }
 

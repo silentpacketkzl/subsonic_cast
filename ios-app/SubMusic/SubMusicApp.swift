@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 @main
 struct SubMusicApp: App {
+    @UIApplicationDelegateAdaptor(SubMusicAppDelegate.self) private var appDelegate
     @StateObject private var libraryVM: LibraryViewModel
     @StateObject private var playerVM: PlayerViewModel
 

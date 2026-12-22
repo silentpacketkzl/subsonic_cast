@@ -37,6 +37,18 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var serverVolumeDeviceName: String? = nil
     @Published public var isResolvingYouTubeStream: Bool = false
     @Published public var youtubePlaybackError: String? = nil
+    @Published public var youtubeAudioOnlyMode: Bool = false
+    @Published public var youtubeAvailableQualities: [YouTubeVideoQualityOption] = [.auto]
+    @Published public var selectedYouTubeQuality: YouTubeVideoQualityOption = .auto
+    @Published public var youtubeCaptionsEnabled: Bool = false
+    @Published public var youtubeLikeCountText: String? = nil
+    @Published public var youtubeIsLiked: Bool = false
+    @Published public var youtubeComments: [YouTubeComment] = []
+    @Published public var isLoadingYouTubeComments: Bool = false
+
+    public var currentSource: TrackSource {
+        displayedSong?.source ?? .navidrome
+    }
 
     // Dedicated high-frequency progress model so 0.25s ticks never re-render Library/Home lists
     public let progressModel = PlaybackProgressModel()
@@ -377,13 +389,15 @@ public final class PlayerViewModel: ObservableObject {
 
         isPlayingFromOfflineCache = false
         let streamUrl = resolvedStreamURL(for: song)
-        let maxRes: CGSize? = (song.isYouTubeStream && song.isVideo) ? OpenTubeXYouTubeService.shared.preferredQuality.maxResolution : nil
+        let isYtAudioOnly = song.isYouTubeStream && (youtubeAudioOnlyMode || !song.isVideo)
+        let maxRes: CGSize? = (song.isYouTubeStream && !isYtAudioOnly) ? selectedYouTubeQuality.maxResolution : nil
         localPlayer.loadAndPlay(
             song: song,
             overrideUrl: streamUrl,
             upcoming: upcoming,
             startTime: startTime,
-            preferredMaxResolution: maxRes
+            preferredMaxResolution: maxRes,
+            audioOnly: isYtAudioOnly
         )
 
         if !song.isYouTubeStream, let url = streamUrl {
@@ -402,6 +416,11 @@ public final class PlayerViewModel: ObservableObject {
     ) {
         youtubePlaybackError = nil
         isResolvingYouTubeStream = true
+        youtubeAudioOnlyMode = forceAudioOnly
+        youtubeCaptionsEnabled = false
+        youtubeLikeCountText = nil
+        youtubeIsLiked = false
+        youtubeComments = []
         let targetQuality = forceAudioOnly ? .audioOnly : (quality ?? OpenTubeXYouTubeService.shared.preferredQuality)
 
         Task { @MainActor [weak self] in
@@ -412,6 +431,15 @@ public final class PlayerViewModel: ObservableObject {
                     videoId: item.videoId,
                     quality: targetQuality
                 )
+                let qualityOptions = [.auto] + resolved.availableHeights.map { YouTubeVideoQualityOption.fromHeight($0) }
+                self.youtubeAvailableQualities = qualityOptions
+                if let targetH = targetQuality.maxHeight,
+                   let matched = qualityOptions.first(where: { $0.height == targetH }) {
+                    self.selectedYouTubeQuality = matched
+                } else {
+                    self.selectedYouTubeQuality = qualityOptions.first(where: { $0.height != nil }) ?? .auto
+                }
+
                 let ytSong = OpenTubeXYouTubeService.shared.makeSong(
                     from: item,
                     resolved: resolved,
@@ -423,10 +451,63 @@ public final class PlayerViewModel: ObservableObject {
                     self.outputMode = .local
                 }
                 self.playTrack(ytSong, queue: [ytSong], index: 0)
-                self.activeStreamQualityLabel = ytSong.videoResolutionLabel ?? targetQuality.shortLabel
+                self.activeStreamQualityLabel = forceAudioOnly ? "Audio Only" : (ytSong.videoResolutionLabel ?? targetQuality.shortLabel)
+                self.loadYouTubeEngagement(videoId: resolved.videoId)
             } catch {
                 self.youtubePlaybackError = error.localizedDescription
                 DiagnosticLogger.log(.error, "OpenTubeX stream failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func setYouTubeAudioOnlyMode(_ audioOnly: Bool) {
+        guard currentSource == .youtube else { return }
+        youtubeAudioOnlyMode = audioOnly
+        localPlayer.setAudioOnlyMode(audioOnly, preferredVideoResolution: selectedYouTubeQuality.maxResolution)
+        activeStreamQualityLabel = audioOnly ? "Audio Only" : selectedYouTubeQuality.label
+    }
+
+    public func selectYouTubeVideoQuality(_ option: YouTubeVideoQualityOption) {
+        guard currentSource == .youtube else { return }
+        selectedYouTubeQuality = option
+        if youtubeAudioOnlyMode {
+            youtubeAudioOnlyMode = false
+            localPlayer.setAudioOnlyMode(false, preferredVideoResolution: option.maxResolution)
+        } else {
+            localPlayer.setPreferredVideoResolution(option.maxResolution)
+        }
+        activeStreamQualityLabel = option.label
+    }
+
+    public func toggleYouTubeCaptions() {
+        guard currentSource == .youtube else { return }
+        youtubeCaptionsEnabled.toggle()
+        localPlayer.setCaptionsEnabled(youtubeCaptionsEnabled)
+    }
+
+    public func toggleYouTubeLike() {
+        guard currentSource == .youtube, let videoId = displayedSong?.youtubeVideoId else { return }
+        youtubeIsLiked.toggle()
+        if YouTubeAccountService.shared.isSignedIn {
+            let liked = youtubeIsLiked
+            Task {
+                try? await YouTubeAccountService.shared.rateVideo(videoId: videoId, like: liked)
+            }
+        }
+    }
+
+    public func loadYouTubeEngagement(videoId: String) {
+        isLoadingYouTubeComments = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingYouTubeComments = false }
+            let engagement = await OpenTubeXYouTubeService.shared.fetchVideoEngagement(videoId: videoId)
+            guard self.displayedSong?.youtubeVideoId == videoId else { return }
+            self.youtubeLikeCountText = engagement.likeCountText
+            if !engagement.comments.isEmpty {
+                self.youtubeComments = engagement.comments
+            } else if YouTubeAccountService.shared.isSignedIn {
+                self.youtubeComments = await YouTubeAccountService.shared.fetchVideoComments(videoId: videoId)
             }
         }
     }

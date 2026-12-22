@@ -23,6 +23,8 @@ public final class AudioPlayerService: ObservableObject {
     @Published public var liveAudioSpecs = LiveStreamAudioSpecs()
     @Published public var isGaplessArmed: Bool = false
     @Published public var isVideoStream: Bool = false
+    @Published public var isAudioOnlyMode: Bool = false
+    @Published public var captionsEnabled: Bool = false
 
     public var activePlayer: AVQueuePlayer? {
         queuePlayer
@@ -128,7 +130,8 @@ public final class AudioPlayerService: ObservableObject {
         overrideUrl: URL? = nil,
         upcoming: [(song: Song, url: URL)] = [],
         startTime: Double = 0,
-        preferredMaxResolution: CGSize? = nil
+        preferredMaxResolution: CGSize? = nil,
+        audioOnly: Bool = false
     ) {
         guard let url = overrideUrl ?? song.streamUrl else {
             DiagnosticLogger.log(.error, "AudioPlayerService missing URL for '\(song.title)'")
@@ -187,7 +190,10 @@ public final class AudioPlayerService: ObservableObject {
             let asset = AVURLAsset(url: url)
             primaryItem = AVPlayerItem(asset: asset)
         }
-        if let maxRes = preferredMaxResolution, maxRes != .zero {
+        if audioOnly {
+            primaryItem.preferredMaximumResolution = CGSize(width: 1, height: 1)
+            primaryItem.preferredPeakBitRate = 256_000
+        } else if let maxRes = preferredMaxResolution, maxRes != .zero {
             primaryItem.preferredMaximumResolution = maxRes
             primaryItem.preferredPeakBitRate = 0
         }
@@ -199,10 +205,15 @@ public final class AudioPlayerService: ObservableObject {
         player.volume = volume
         self.queuePlayer = player
         self.currentItemIsLocalFile = url.isFileURL
-        self.isVideoStream = song.isVideo
+        self.isVideoStream = song.isVideo && !audioOnly
+        self.isAudioOnlyMode = audioOnly
+        self.captionsEnabled = false
         self.currentTime = startTime
         self.duration = song.duration
         self.isGaplessArmed = false
+        if audioOnly {
+            applyVideoTrackEnabled(false, on: primaryItem)
+        }
 
         observeItemStatus(primaryItem, song: song, url: url, startTime: startTime, loadGen: currentLoadGen)
 
@@ -514,6 +525,68 @@ public final class AudioPlayerService: ObservableObject {
     public func setVolume(_ vol: Float) {
         self.volume = max(0, min(1, vol))
         queuePlayer?.volume = self.volume
+    }
+
+    /// Seamlessly toggles YouTube Video vs True Audio-Only mode while preserving exact playback position.
+    public func setAudioOnlyMode(_ audioOnly: Bool, preferredVideoResolution: CGSize = CGSize(width: 3840, height: 2160)) {
+        self.isAudioOnlyMode = audioOnly
+        self.isVideoStream = !audioOnly && (currentSong?.isYouTubeStream == true)
+        guard let item = queuePlayer?.currentItem else { return }
+
+        if audioOnly {
+            item.preferredMaximumResolution = CGSize(width: 1, height: 1)
+            item.preferredPeakBitRate = 256_000
+            applyVideoTrackEnabled(false, on: item)
+        } else {
+            item.preferredMaximumResolution = preferredVideoResolution
+            item.preferredPeakBitRate = 0
+            applyVideoTrackEnabled(true, on: item)
+        }
+    }
+
+    /// Updates the maximum video resolution on the active HLS stream without restarting playback.
+    public func setPreferredVideoResolution(_ resolution: CGSize) {
+        guard !isAudioOnlyMode, let item = queuePlayer?.currentItem else { return }
+        item.preferredMaximumResolution = resolution
+        item.preferredPeakBitRate = 0
+    }
+
+    /// Toggles closed captions / subtitles on the active AVPlayerItem.
+    public func setCaptionsEnabled(_ enabled: Bool) {
+        self.captionsEnabled = enabled
+        guard let item = queuePlayer?.currentItem else { return }
+        Task { @MainActor in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
+            if enabled {
+                let englishOption = group.options.first {
+                    ($0.extendedLanguageTag ?? "").lowercased().hasPrefix("en")
+                } ?? group.options.first
+                if let opt = englishOption {
+                    item.select(opt, in: group)
+                }
+            } else {
+                item.select(nil, in: group)
+            }
+        }
+    }
+
+    private func applyVideoTrackEnabled(_ enabled: Bool, on item: AVPlayerItem) {
+        for track in item.tracks {
+            if track.assetTrack?.mediaType == .video {
+                track.isEnabled = enabled
+            }
+        }
+        // Also re-apply shortly after tracks populate for freshly opened HLS items
+        Task { @MainActor [weak self, weak item] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard let self, let item, self.queuePlayer?.currentItem === item else { return }
+            let shouldEnable = !self.isAudioOnlyMode
+            for track in item.tracks {
+                if track.assetTrack?.mediaType == .video {
+                    track.isEnabled = shouldEnable
+                }
+            }
+        }
     }
 
     private func loadArtworkIfNeeded(for song: Song) {
