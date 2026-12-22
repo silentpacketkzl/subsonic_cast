@@ -22,6 +22,11 @@ public final class AudioPlayerService: ObservableObject {
     @Published public var ringBufferBytes: Int = 0
     @Published public var liveAudioSpecs = LiveStreamAudioSpecs()
     @Published public var isGaplessArmed: Bool = false
+    @Published public var isVideoStream: Bool = false
+
+    public var activePlayer: AVQueuePlayer? {
+        queuePlayer
+    }
 
     public var onTrackEnded: (() -> Void)?
     public var onGaplessAdvanced: ((Song) -> Void)?
@@ -122,7 +127,8 @@ public final class AudioPlayerService: ObservableObject {
         song: Song,
         overrideUrl: URL? = nil,
         upcoming: [(song: Song, url: URL)] = [],
-        startTime: Double = 0
+        startTime: Double = 0,
+        preferredMaxResolution: CGSize? = nil
     ) {
         guard let url = overrideUrl ?? song.streamUrl else {
             DiagnosticLogger.log(.error, "AudioPlayerService missing URL for '\(song.title)'")
@@ -181,6 +187,10 @@ public final class AudioPlayerService: ObservableObject {
             let asset = AVURLAsset(url: url)
             primaryItem = AVPlayerItem(asset: asset)
         }
+        if let maxRes = preferredMaxResolution, maxRes != .zero {
+            primaryItem.preferredMaximumResolution = maxRes
+            primaryItem.preferredPeakBitRate = 0
+        }
         queuedItemSongMap[ObjectIdentifier(primaryItem)] = song
 
         let player = AVQueuePlayer(playerItem: primaryItem)
@@ -189,6 +199,7 @@ public final class AudioPlayerService: ObservableObject {
         player.volume = volume
         self.queuePlayer = player
         self.currentItemIsLocalFile = url.isFileURL
+        self.isVideoStream = song.isVideo
         self.currentTime = startTime
         self.duration = song.duration
         self.isGaplessArmed = false

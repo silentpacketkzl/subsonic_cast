@@ -197,6 +197,8 @@ public struct NowPlayingSheet: View {
     @State private var dragVolumeValue: Float = 0.8
     @State private var artworkDragOffset: CGFloat = 0
     @State private var isTransitioningArtwork: Bool = false
+    @State private var showVideoSurface: Bool = true
+    @State private var isFullscreenVideoPresented: Bool = false
 
     private let artworkSize: CGFloat = 280
     private let carouselStep: CGFloat = 310
@@ -389,6 +391,19 @@ public struct NowPlayingSheet: View {
                 playerVM.loadLyricsIfNeeded(for: s)
             }
         }
+        .fullScreenCover(isPresented: $isFullscreenVideoPresented) {
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
+                YouTubeFullscreenPlayerView(player: playerVM.localPlayer.activePlayer)
+                    .ignoresSafeArea()
+                Button(action: { isFullscreenVideoPresented = false }) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundColor(.white.opacity(0.85))
+                        .padding(18)
+                }
+            }
+        }
     }
 
     private var playerPanel: some View {
@@ -396,8 +411,54 @@ public struct NowPlayingSheet: View {
             Spacer(minLength: 4)
 
             if let current = song {
-                // Smooth 3-Card Adjacent Artwork Carousel
-                artworkCarousel(current: current)
+                if current.isYouTubeStream && current.isVideo && showVideoSurface {
+                    ZStack(alignment: .topTrailing) {
+                        YouTubeVideoLayerView(player: playerVM.localPlayer.activePlayer)
+                            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .frame(maxWidth: .infinity)
+                            .cornerRadius(14)
+                            .shadow(color: .black.opacity(0.45), radius: 14, y: 8)
+
+                        HStack(spacing: 8) {
+                            Button(action: { showVideoSurface = false }) {
+                                Image(systemName: "photo")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(8)
+                                    .background(Color.black.opacity(0.6))
+                                    .clipShape(Circle())
+                            }
+                            Button(action: { isFullscreenVideoPresented = true }) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(8)
+                                    .background(Color.black.opacity(0.6))
+                                    .clipShape(Circle())
+                            }
+                        }
+                        .padding(10)
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(height: artworkSize)
+                } else {
+                    // Smooth 3-Card Adjacent Artwork Carousel
+                    ZStack(alignment: .topTrailing) {
+                        artworkCarousel(current: current)
+                        if current.isYouTubeStream && current.isVideo {
+                            Button(action: { showVideoSurface = true }) {
+                                Label("Video", systemImage: "play.tv.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.black.opacity(0.65))
+                                    .clipShape(Capsule())
+                            }
+                            .padding(12)
+                        }
+                    }
+                }
 
                 // Below Album Art: Favorite (Left) | Format & Bitrate (Middle) | Song Info (Right)
                 HStack(spacing: 10) {

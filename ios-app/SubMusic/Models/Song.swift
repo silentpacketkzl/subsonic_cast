@@ -25,6 +25,13 @@ public struct Song: Identifiable, Codable, Hashable {
     public let contentType: String?
     public let musicBrainzId: String?
     public let createdAt: Date?
+    public let youtubeVideoId: String?
+    public let isVideo: Bool
+    public let videoResolutionLabel: String?
+
+    public var isYouTubeStream: Bool {
+        youtubeVideoId != nil || id.hasPrefix("yt:")
+    }
 
     public var formattedDuration: String {
         guard duration > 0 else { return "0:00" }
@@ -48,6 +55,21 @@ public struct Song: Identifiable, Codable, Hashable {
     }
 
     public var qualityBadge: String? {
+        if isYouTubeStream {
+            if let res = videoResolutionLabel, !res.isEmpty {
+                if let suffix = suffix?.uppercased(), !suffix.isEmpty {
+                    return "\(res) • \(suffix)"
+                }
+                return res
+            }
+            if let suffix = suffix?.uppercased(), !suffix.isEmpty {
+                if let bitRate = bitRate, bitRate > 0 {
+                    return "YT \(suffix) • \(bitRate)k"
+                }
+                return "YT \(suffix)"
+            }
+            return isVideo ? "4K YT" : "YT Hi-Res"
+        }
         if let suffix = suffix?.uppercased(), !suffix.isEmpty {
             if let bd = bitDepth, bd > 0, let sr = formattedSampleRate {
                 return "\(suffix) • \(bd)-bit/\(sr)"
@@ -87,7 +109,10 @@ public struct Song: Identifiable, Codable, Hashable {
         sizeBytes: Int64? = nil,
         contentType: String? = nil,
         musicBrainzId: String? = nil,
-        createdAt: Date? = nil
+        createdAt: Date? = nil,
+        youtubeVideoId: String? = nil,
+        isVideo: Bool = false,
+        videoResolutionLabel: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -113,5 +138,8 @@ public struct Song: Identifiable, Codable, Hashable {
         self.contentType = contentType
         self.musicBrainzId = musicBrainzId
         self.createdAt = createdAt
+        self.youtubeVideoId = youtubeVideoId
+        self.isVideo = isVideo
+        self.videoResolutionLabel = videoResolutionLabel
     }
 }

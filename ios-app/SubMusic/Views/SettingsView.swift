@@ -7,6 +7,7 @@ public struct SettingsView: View {
     @EnvironmentObject var networkMonitor: NetworkMonitorService
     @EnvironmentObject var integrations: ExternalIntegrationsService
     @EnvironmentObject var logger: DiagnosticLogger
+    @ObservedObject private var ytService = OpenTubeXYouTubeService.shared
 
     @State private var serverUrl: String = ""
     @State private var username: String = ""
@@ -128,6 +129,20 @@ public struct SettingsView: View {
                 Text("\(playerVM.localPlayer.bufferedSongIds.count) tracks (\(String(format: "%.1f MB", mb)))")
                     .foregroundColor(.cyan)
             }
+        }
+
+        Section(
+            header: Text("OpenTubeX YouTube Streaming"),
+            footer: Text("Streams YouTube video up to 4K (2160p) and Hi-Res audio in the background without requiring a YouTube Premium login.")
+        ) {
+            Picker("Default YouTube Quality", selection: $ytService.preferredQuality) {
+                ForEach(YouTubeStreamQuality.allCases) { quality in
+                    Text(quality.displayName).tag(quality)
+                }
+            }
+
+            Toggle("Background & Lock-Screen Playback", isOn: $ytService.backgroundPlaybackEnabled)
+                .tint(.pink)
         }
 
         // 3. Offline Caching & Downloads

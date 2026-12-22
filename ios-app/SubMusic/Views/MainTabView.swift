@@ -30,6 +30,12 @@ public struct MainTabView: View {
                     }
                     .tag(3)
 
+                YouTubeView()
+                    .tabItem {
+                        Label("YouTube", systemImage: "play.tv.fill")
+                    }
+                    .tag(5)
+
                 SettingsView()
                     .tabItem {
                         Label("Settings", systemImage: "gearshape.fill")

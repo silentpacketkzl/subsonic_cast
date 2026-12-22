@@ -35,6 +35,8 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var serverSystemVolume: Float = 0.8
     @Published public var serverVolumeActive: Bool = false
     @Published public var serverVolumeDeviceName: String? = nil
+    @Published public var isResolvingYouTubeStream: Bool = false
+    @Published public var youtubePlaybackError: String? = nil
 
     // Dedicated high-frequency progress model so 0.25s ticks never re-render Library/Home lists
     public let progressModel = PlaybackProgressModel()
@@ -268,19 +270,23 @@ public final class PlayerViewModel: ObservableObject {
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            if self.subsonicService.isConfigured {
+            if !song.isYouTubeStream && self.subsonicService.isConfigured {
                 try? await self.subsonicService.scrobble(songId: song.id, submission: false)
             }
-            if let mb = await ExternalIntegrationsService.shared.lookupMusicBrainz(song: song),
+            if !song.isYouTubeStream,
+               let mb = await ExternalIntegrationsService.shared.lookupMusicBrainz(song: song),
                self.displayedSong?.id == song.id {
                 self.currentMusicBrainzInfo = mb
             }
-            await ExternalIntegrationsService.shared.submitListenBrainz(song: song, isNowPlaying: true)
-            await ExternalIntegrationsService.shared.submitLastFm(song: song, isNowPlaying: true)
+            if !song.isYouTubeStream {
+                await ExternalIntegrationsService.shared.submitListenBrainz(song: song, isNowPlaying: true)
+                await ExternalIntegrationsService.shared.submitLastFm(song: song, isNowPlaying: true)
+            }
         }
     }
 
     private func submitFinalScrobble(for song: Song) {
+        guard !song.isYouTubeStream else { return }
         Task {
             if subsonicService.isConfigured {
                 try? await subsonicService.scrobble(songId: song.id, submission: true)
@@ -291,6 +297,11 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func loadLyricsIfNeeded(for song: Song, forceRefresh: Bool = false) {
+        if song.isYouTubeStream {
+            self.currentLyrics = nil
+            self.isLoadingLyrics = false
+            return
+        }
         if !forceRefresh && lastLoadedLyricsSongId == song.id && currentLyrics != nil {
             return
         }
@@ -325,6 +336,9 @@ public final class PlayerViewModel: ObservableObject {
     // MARK: - Playback & Ring Buffer Prefetch
 
     public func resolvedStreamURL(for song: Song) -> URL? {
+        if song.isYouTubeStream {
+            return song.streamUrl
+        }
         let quality = NetworkMonitorService.shared.activeQuality
         return subsonicService.getStreamUrl(songId: song.id, quality: quality) ?? song.streamUrl
     }
@@ -363,14 +377,57 @@ public final class PlayerViewModel: ObservableObject {
 
         isPlayingFromOfflineCache = false
         let streamUrl = resolvedStreamURL(for: song)
-        localPlayer.loadAndPlay(song: song, overrideUrl: streamUrl, upcoming: upcoming, startTime: startTime)
+        let maxRes: CGSize? = (song.isYouTubeStream && song.isVideo) ? OpenTubeXYouTubeService.shared.preferredQuality.maxResolution : nil
+        localPlayer.loadAndPlay(
+            song: song,
+            overrideUrl: streamUrl,
+            upcoming: upcoming,
+            startTime: startTime,
+            preferredMaxResolution: maxRes
+        )
 
-        if let url = streamUrl {
+        if !song.isYouTubeStream, let url = streamUrl {
             OfflineCacheService.shared.autoCacheIfNeeded(
                 song: song,
                 streamUrl: url,
                 qualityLabel: quality.shortLabel
             )
+        }
+    }
+
+    public func playYouTubeItem(
+        _ item: YouTubeMediaItem,
+        quality: YouTubeStreamQuality? = nil,
+        forceAudioOnly: Bool = false
+    ) {
+        youtubePlaybackError = nil
+        isResolvingYouTubeStream = true
+        let targetQuality = forceAudioOnly ? .audioOnly : (quality ?? OpenTubeXYouTubeService.shared.preferredQuality)
+
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.isResolvingYouTubeStream = false }
+            do {
+                let resolved = try await OpenTubeXYouTubeService.shared.resolveStream(
+                    videoId: item.videoId,
+                    quality: targetQuality
+                )
+                let ytSong = OpenTubeXYouTubeService.shared.makeSong(
+                    from: item,
+                    resolved: resolved,
+                    forceAudioOnly: forceAudioOnly
+                )
+                if self.outputMode != .local {
+                    self.jukeboxService.stop()
+                    self.jukeboxService.setActiveMode(false)
+                    self.outputMode = .local
+                }
+                self.playTrack(ytSong, queue: [ytSong], index: 0)
+                self.activeStreamQualityLabel = ytSong.videoResolutionLabel ?? targetQuality.shortLabel
+            } catch {
+                self.youtubePlaybackError = error.localizedDescription
+                DiagnosticLogger.log(.error, "OpenTubeX stream failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -810,14 +867,26 @@ public final class PlayerViewModel: ObservableObject {
         }
         sourceDetailParts.append(channels == 2 ? "Stereo" : "\(channels)ch")
 
-        let sourceTier: SignalQualityTier = song.isLosslessCodec ? .lossless : .high
+        let sourceTier: SignalQualityTier = (song.isLosslessCodec || song.isYouTubeStream) ? .lossless : .high
+        let sourceTitle: String
+        let sourceIcon: String
+        if song.isYouTubeStream {
+            sourceTitle = "OpenTubeX YouTube (No Login)"
+            sourceIcon = song.isVideo ? "play.tv.fill" : "waveform"
+        } else if isPlayingFromOfflineCache {
+            sourceTitle = "Offline Local Storage"
+            sourceIcon = "internaldrive.fill"
+        } else {
+            sourceTitle = "Navidrome Media Server"
+            sourceIcon = "server.rack"
+        }
         var nodes: [SignalPathNode] = [
             SignalPathNode(
                 id: "source",
                 stage: "SOURCE",
-                title: isPlayingFromOfflineCache ? "Offline Local Storage" : "Navidrome Media Server",
+                title: sourceTitle,
                 detail: sourceDetailParts.joined(separator: " • "),
-                iconName: isPlayingFromOfflineCache ? "internaldrive.fill" : "server.rack",
+                iconName: sourceIcon,
                 tier: sourceTier
             )
         ]

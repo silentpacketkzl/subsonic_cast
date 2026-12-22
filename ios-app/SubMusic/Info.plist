@@ -25,6 +25,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>picture-in-picture</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>SubMusic uses your local network to connect to your Navidrome server and cast music to your speakers.</string>
